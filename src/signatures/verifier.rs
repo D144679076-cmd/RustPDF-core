@@ -6,6 +6,7 @@
 
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
+use x509_cert::der::Decode;
 
 /// Result of verifying a single signature field.
 #[derive(Debug, Clone)]
@@ -15,14 +16,25 @@ pub struct SignatureVerification {
     /// Whether the mathematical signature is valid.
     pub signature_valid: bool,
     /// Whether the signed byte ranges cover the entire file (except `/Contents`).
+    /// `false` after an LTV DSS append — expected per §12.8.4.
     pub covers_whole_file: bool,
     /// Subject common-name extracted from the signer certificate, if parseable.
     pub signer_name: Option<String>,
     /// RFC 3161 timestamp `genTime` (string as encoded, e.g. GeneralizedTime),
     /// when the CMS carries an `id-aa-timeStampToken` unsigned attribute.
-    /// Untrusted metadata — the TSA token's own signature is not validated
-    /// until the chain-validation phase (plan §7).
     pub timestamp: Option<String>,
+    /// Whether the timestamp token's *inner* CMS signature cryptographically
+    /// verifies with the TSA certificate embedded in the token (offline
+    /// integrity check; nonce/nonce-binding deferred). `None` = no token or
+    /// unparsable.
+    pub timestamp_trusted: Option<bool>,
+    /// Certificate chain outcome (embedded pool only). `None` when the
+    /// signature itself failed before chain work was meaningful.
+    pub chain: Option<super::chain::ChainOutcome>,
+    /// Revocation status from embedded CRL/OCSP material (CMS `[1]` +
+    /// `Catalog /DSS` pools and the signature's `/VRI` entry). Defaults to
+    /// `Unknown` when no usable material exists — *not* a positive assertion.
+    pub revocation: super::revocation::RevocationStatus,
     /// Human-readable error, present when `signature_valid` is false.
     pub error: Option<String>,
 }
@@ -142,6 +154,9 @@ fn verify_field(
             covers_whole_file,
             signer_name: None,
             timestamp: None,
+            timestamp_trusted: None,
+            chain: None,
+            revocation: super::revocation::RevocationStatus::Unknown,
             error: Some("/ByteRange extends beyond file".to_owned()),
         }));
     }
@@ -161,28 +176,217 @@ fn verify_field(
 
     // Hash the two signed byte ranges (digest chosen from the signer's
     // `digestAlgorithm` inside `verify_cms_signed_data`).
-    match verify_cms_signed_data(
+    let outcome = verify_cms_signed_data(
         cms_der,
         &doc_bytes[r1s as usize..(r1s + r1l) as usize],
         &doc_bytes[r2s as usize..(r2s + r2l) as usize],
-    ) {
-        Ok((signer_name, timestamp)) => Ok(Some(SignatureVerification {
-            field_name,
-            signature_valid: true,
-            covers_whole_file,
-            signer_name,
-            timestamp,
-            error: None,
-        })),
+    );
+    match outcome {
+        Ok((signer_name, timestamp, timestamp_trusted)) => {
+            // Post-signature cryptographic checks: chain + revocation over the
+            // embedded material (CMS pool ∪ DSS pools ∪ this VRI entry).
+            let chain = Some(chain_check(doc, cms_der));
+            let revocation = revocation_check(doc, cms_der);
+            Ok(Some(SignatureVerification {
+                field_name,
+                signature_valid: true,
+                covers_whole_file,
+                signer_name,
+                timestamp,
+                timestamp_trusted,
+                chain,
+                revocation,
+                error: None,
+            }))
+        }
         Err(e) => Ok(Some(SignatureVerification {
             field_name,
             signature_valid: false,
             covers_whole_file,
             signer_name: None,
             timestamp: None,
+            timestamp_trusted: None,
+            chain: None,
+            revocation: super::revocation::RevocationStatus::Unknown,
             error: Some(e.to_string()),
         })),
     }
+}
+
+/// Current time as Unix seconds on native targets; `None` on WASM (no clock).
+fn now_unix() -> Option<u64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
+/// Chain validation over CMS certificates ∪ DSS /Certs ∪ VRI /Cert material.
+fn chain_check(doc: &PdfDocument, cms_der: &[u8]) -> super::chain::ChainOutcome {
+    let Ok(parsed) = super::cms_parse::parse_cms_signed_data(cms_der) else {
+        return super::chain::ChainOutcome::default();
+    };
+    let mut pool: Vec<Vec<u8>> = parsed.certificates.iter().map(|c| c.to_vec()).collect();
+    let signer_der = pool.first().cloned().unwrap_or_default();
+    extend_pool_from_dss(doc, &mut pool, DssKind::Certs, cms_der);
+    let pool_refs: Vec<&[u8]> = pool.iter().map(|c| c.as_slice()).collect();
+    super::chain::validate_chain(&signer_der, &pool_refs, now_unix())
+}
+
+/// Revocation check over CMS CRLs ∪ DSS /CRLs /OCSPs ∪ VRI /CRL /OCSP material.
+fn revocation_check(doc: &PdfDocument, cms_der: &[u8]) -> super::revocation::RevocationStatus {
+    use super::revocation::{self, RevocationStatus};
+
+    let Ok(parsed) = super::cms_parse::parse_cms_signed_data(cms_der) else {
+        return RevocationStatus::Unknown;
+    };
+    let Some(signer_der) = parsed.certificates.first() else {
+        return RevocationStatus::Unknown;
+    };
+    let Ok(signer) = x509_cert::certificate::Certificate::from_der(signer_der) else {
+        return RevocationStatus::Unknown;
+    };
+
+    // Material: CMS CRLs first, then DSS pools + the matching VRI entry.
+    let mut crl_material: Vec<Vec<u8>> = parsed.crls.iter().map(|c| c.to_vec()).collect();
+    let mut ocsp_material: Vec<Vec<u8>> = Vec::new();
+    extend_pool_from_dss(doc, &mut crl_material, DssKind::Crls, cms_der);
+    extend_pool_from_dss(doc, &mut ocsp_material, DssKind::Ocsps, cms_der);
+
+    let pool: Vec<Vec<u8>> = parsed
+        .certificates
+        .iter()
+        .map(|c| c.to_vec())
+        .collect::<Vec<_>>();
+    let pool_refs: Vec<&[u8]> = pool.iter().map(|c| c.as_slice()).collect();
+    let now = now_unix();
+
+    // CRLs: prefer a verified Revoked verdict over anything else.
+    let mut status = RevocationStatus::Unknown;
+    for crl in &crl_material {
+        match revocation::check_crl_for(&signer, crl, &pool_refs, now) {
+            Ok(Some(RevocationStatus::Revoked)) => return RevocationStatus::Revoked,
+            Ok(Some(RevocationStatus::Good)) => status = RevocationStatus::Good,
+            _ => {}
+        }
+    }
+
+    // OCSPs: only count responses whose own signature verifies offline.
+    let Ok((sha1_name, sha1_key)) = revocation::sha1_certid_hashes(&signer) else {
+        return status;
+    };
+    let sha256_name = match x509_cert::der::Encode::to_der(&signer.tbs_certificate.issuer) {
+        Ok(d) => sha2_digest_of(&d),
+        Err(_) => Vec::new(),
+    };
+    let sha256_key = sha2_digest_of(
+        signer
+            .tbs_certificate
+            .subject_public_key_info
+            .subject_public_key
+            .as_bytes()
+            .unwrap_or_default(),
+    );
+    for ocsp in &ocsp_material {
+        let Ok(Some(basic)) = revocation::extract_basic_response(ocsp) else {
+            continue;
+        };
+        let Ok(verified) = revocation::verify_ocsp_signature(&basic, &pool_refs) else {
+            continue;
+        };
+        if !verified {
+            continue;
+        }
+        let Ok(responses) = revocation::parse_ocsp_response(&basic) else {
+            continue;
+        };
+        match revocation::check_ocsp_for(
+            &responses,
+            signer.tbs_certificate.serial_number.as_bytes(),
+            &sha1_name,
+            &sha1_key,
+            &sha256_name,
+            &sha256_key,
+        ) {
+            RevocationStatus::Revoked => return RevocationStatus::Revoked,
+            RevocationStatus::Good => status = RevocationStatus::Good,
+            RevocationStatus::Unknown => {}
+        }
+    }
+    status
+}
+
+/// Append DER payloads from `Catalog /DSS` pools and the VRI entry matching
+/// this signature's `/Contents` SHA-1 into `pool`.
+fn extend_pool_from_dss(doc: &PdfDocument, pool: &mut Vec<Vec<u8>>, kind: DssKind, cms_der: &[u8]) {
+    use sha1::{Digest, Sha1};
+
+    let Some(root_ref) = doc.trailer.get("Root").cloned() else {
+        return;
+    };
+    let Ok(catalog) = doc.resolve(&root_ref) else {
+        return;
+    };
+    let Some(cat_dict) = catalog.as_dict() else {
+        return;
+    };
+    let Ok(Some(dss)) = super::dss::parse_dss(doc, cat_dict) else {
+        return;
+    };
+
+    // VRI key: uppercase hex SHA-1 of the signature /Contents DER.
+    let vri_key: String = Sha1::digest(cms_der)
+        .iter()
+        .map(|b| format!("{:02X}", b))
+        .collect();
+    let vri = dss
+        .vri
+        .iter()
+        .find(|v| v.signature_hash_hex.eq_ignore_ascii_case(&vri_key));
+
+    for item in kind.pick(&dss, vri) {
+        if let Ok(der) = item.der(doc) {
+            pool.push(der);
+        }
+    }
+}
+
+/// Which DSS pool to pull from.
+#[derive(Clone, Copy)]
+enum DssKind {
+    Certs,
+    Crls,
+    Ocsps,
+}
+
+impl DssKind {
+    fn pick<'a>(
+        self,
+        dss: &'a super::dss::DocumentSecurityStore,
+        vri: Option<&'a super::dss::VriInfo>,
+    ) -> Vec<&'a super::dss::DssItem> {
+        match (self, vri) {
+            (DssKind::Certs, Some(v)) => dss.certs.iter().chain(v.cert_refs.iter()).collect(),
+            (DssKind::Certs, None) => dss.certs.iter().collect(),
+            (DssKind::Crls, Some(v)) => dss.crls.iter().chain(v.crl_refs.iter()).collect(),
+            (DssKind::Crls, None) => dss.crls.iter().collect(),
+            (DssKind::Ocsps, Some(v)) => dss.ocsps.iter().chain(v.ocsp_refs.iter()).collect(),
+            (DssKind::Ocsps, None) => dss.ocsps.iter().collect(),
+        }
+    }
+}
+
+/// SHA-256 of arbitrary bytes (for the SHA-256 certID variant).
+fn sha2_digest_of(data: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).to_vec()
 }
 
 fn err_result(field_name: String, msg: &str) -> SignatureVerification {
@@ -192,6 +396,9 @@ fn err_result(field_name: String, msg: &str) -> SignatureVerification {
         covers_whole_file: false,
         signer_name: None,
         timestamp: None,
+        timestamp_trusted: None,
+        chain: None,
+        revocation: super::revocation::RevocationStatus::Unknown,
         error: Some(msg.to_owned()),
     }
 }
@@ -211,13 +418,15 @@ fn extract_u64(obj: &PdfObject) -> u64 {
 ///
 /// Uses the structured CMS parser (`cms_parse`) instead of hand-walking DER.
 /// The digest is selected from the signer's `digestAlgorithm` (SHA-256/384/512;
-/// SHA-1 is rejected as deprecated). Returns the signer's common name and, when
-/// present, the RFC 3161 timestamp `genTime` (untrusted until chain validation).
+/// SHA-1 is rejected as deprecated). Returns the signer's common name, the
+/// RFC 3161 timestamp `genTime` (when a token is present), and whether that
+/// token's own CMS signature verifies against its embedded TSA certificate
+/// (offline integrity; nonce binding deferred).
 fn verify_cms_signed_data(
     cms_der: &[u8],
     range1: &[u8],
     range2: &[u8],
-) -> Result<(Option<String>, Option<String>)> {
+) -> Result<(Option<String>, Option<String>, Option<bool>)> {
     use super::cms::{
         der_set, OID_RSA_ENCRYPTION, OID_SHA1WITH_RSA, OID_SHA256WITH_RSA, OID_SHA384WITH_RSA,
         OID_SHA512WITH_RSA,
@@ -327,17 +536,37 @@ fn verify_cms_signed_data(
             .map_err(|e| PdfError::write_error(format!("RSA verify failed: {e}"))),
     }?;
 
-    // RFC 3161 timestamp token: surface genTime when present (untrusted until
-    // the TSA token itself is validated in the chain-validation phase).
-    let timestamp = match parsed.signer.timestamp_token {
-        Some(token) => timestamp_gen_time(token).unwrap_or_else(|e| {
-            log::debug!("timestamp token present but unparsable: {e}");
-            None
-        }),
-        None => None,
-    };
+    // RFC 3161 timestamp token: surface genTime, plus an offline integrity
+    // check of the token's own CMS signature (TSA cert embedded in the token).
+    let mut timestamp = None;
+    let mut timestamp_trusted = None;
+    if let Some(token) = parsed.signer.timestamp_token {
+        match super::revocation::verify_timestamp_token(token) {
+            Ok(Some((gen_time, verified))) => {
+                timestamp = Some(gen_time);
+                timestamp_trusted = Some(verified);
+            }
+            Ok(None) => {
+                // Token present but not cryptographically checkable (e.g. no
+                // embedded TSA cert) — degrade to unverified genTime.
+                timestamp = timestamp_gen_time(token).unwrap_or_else(|e| {
+                    log::debug!("timestamp token present but unparsable: {e}");
+                    None
+                });
+                timestamp_trusted = Some(false);
+            }
+            Err(e) => {
+                log::debug!("timestamp token walk failed: {e}");
+                timestamp = timestamp_gen_time(token).unwrap_or_else(|e2| {
+                    log::debug!("timestamp genTime fallback failed: {e2}");
+                    None
+                });
+                timestamp_trusted = Some(false);
+            }
+        }
+    }
 
-    Ok((signer_name, timestamp))
+    Ok((signer_name, timestamp, timestamp_trusted))
 }
 
 /// Best-effort extraction of the Subject CN from a certificate DER.

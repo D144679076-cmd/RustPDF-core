@@ -24,7 +24,7 @@
 //! unknown dict keys are skipped with a warning.
 
 use crate::error::{PdfError, Result};
-use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
+use crate::parser::objects::{PdfDict, PdfDocument, PdfObject, PdfStream};
 
 /// One DER payload referenced by the DSS.
 ///
@@ -225,6 +225,234 @@ fn parse_vri(doc: &PdfDocument, vri_entry: Option<&PdfObject>) -> Result<Vec<Vri
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+
+// ── Writer side (ISO 32000-2 §12.8.4) ─────────────────────────────────────────
+
+/// One per-signature `/VRI` entry to write.
+#[derive(Debug, Clone, Default)]
+pub struct VriEntry {
+    /// Hex SHA-1 of the signature `/Contents` value (uppercase).
+    pub signature_hash_hex: String,
+    /// Certificate DERs scoped to this signature (usually signer + chain).
+    pub certs: Vec<Vec<u8>>,
+    /// OCSP response DERs scoped to this signature.
+    pub ocsps: Vec<Vec<u8>>,
+    /// CRL DERs scoped to this signature.
+    pub crls: Vec<Vec<u8>>,
+}
+
+/// Write (or merge into) the `Catalog /DSS` of an open [`PdfEditor`].
+///
+/// Deduplicates per DER bytes: an existing pool entry with identical bytes is
+/// reused (its object id), otherwise the payload is appended as a new raw
+/// stream. `entries` are added to `/VRI` — an existing entry under the same
+/// hex key is extended, not replaced.
+///
+/// Callers write this in an **incremental update after** the signature (the
+/// LTV pattern): the DSS bytes fall outside the signed `/ByteRange`, which is
+/// correct per §12.8.4 — revocation material must be addable without
+/// invalidating the signature.
+pub fn write_dss(
+    editor: &mut crate::editor::PdfEditor,
+    entries: &[VriEntry],
+    certs: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
+    crls: &[Vec<u8>],
+) -> Result<()> {
+    // Read-modify-write the catalog dict.
+    let catalog_id = editor.catalog_id;
+    let catalog = editor.get_object(catalog_id)?;
+    let mut cat_dict = catalog
+        .as_dict()
+        .ok_or_else(|| PdfError::invalid_structure("catalog is not a dict"))?
+        .clone();
+
+    // Resolve the existing /DSS dict (if any) so pools merge instead of fork.
+    let existing = match cat_dict.get("DSS") {
+        Some(PdfObject::Reference(id, _)) => {
+            let id = *id;
+            editor.get_object(id)?.as_dict().cloned()
+        }
+        Some(obj) => obj.as_dict().cloned(),
+        None => None,
+    };
+
+    // Dedup helper: map DER bytes → object id, from the existing pool.
+    let mut pool_map: std::collections::HashMap<Vec<u8>, u32> = std::collections::HashMap::new();
+    if let Some(dss) = &existing {
+        for key in ["Certs", "OCSPs", "CRLs"] {
+            collect_pool_entries(editor, dss.get(key), &mut pool_map)?;
+        }
+    }
+
+    // Add-or-reuse a DER payload in the shared pool.
+    let mut pool_certs: Vec<PdfObject> = Vec::new();
+    let mut pool_ocsps: Vec<PdfObject> = Vec::new();
+    let mut pool_crls: Vec<PdfObject> = Vec::new();
+
+    for der in certs {
+        add_or_ref(editor, der, &mut pool_certs, &mut pool_map)?;
+    }
+    for der in ocsps {
+        add_or_ref(editor, der, &mut pool_ocsps, &mut pool_map)?;
+    }
+    for der in crls {
+        add_or_ref(editor, der, &mut pool_crls, &mut pool_map)?;
+    }
+
+    // /VRI: extend-or-create each entry.
+    let mut vri: std::collections::BTreeMap<String, Vec<PdfObject>> =
+        std::collections::BTreeMap::new();
+    if let Some(dss) = &existing {
+        if let Some(PdfObject::Reference(id, _)) = dss.get("VRI") {
+            let id = *id;
+            if let Some(vri_dict) = editor.get_object(id)?.as_dict().cloned() {
+                for (key, val) in vri_dict.iter() {
+                    let merged: Vec<PdfObject> = val
+                        .as_dict()
+                        .and_then(|d| d.get("Cert").cloned())
+                        .map(|arr| match arr {
+                            PdfObject::Array(items) => items,
+                            _ => vec![],
+                        })
+                        .unwrap_or_default();
+                    vri.insert(key.clone(), merged);
+                }
+            }
+        }
+    }
+    for entry in entries {
+        let slot = vri.entry(entry.signature_hash_hex.clone()).or_default();
+        // Certs go into the shared /Certs pool AND the VRI /Cert array
+        // (§12.8.4 permits VRI entries referencing pooled objects).
+        for der in &entry.certs {
+            add_or_ref(editor, der, &mut pool_certs, &mut pool_map)?;
+            let r = pool_certs.last().cloned().expect("just added");
+            slot.push(r);
+        }
+        for der in &entry.ocsps {
+            add_or_ref(editor, der, &mut pool_ocsps, &mut pool_map)?;
+            let r = pool_ocsps.last().cloned().expect("just added");
+            slot.push(r);
+        }
+        for der in &entry.crls {
+            add_or_ref(editor, der, &mut pool_crls, &mut pool_map)?;
+            let r = pool_crls.last().cloned().expect("just added");
+            slot.push(r);
+        }
+    }
+
+    let vri_id = if vri.is_empty() {
+        None
+    } else {
+        let mut vri_dict = PdfDict::new();
+        for (key, refs) in &vri {
+            let mut e = PdfDict::new();
+            e.insert("Cert".to_owned(), PdfObject::Array(refs.clone()));
+            vri_dict.insert(key.clone(), PdfObject::Dictionary(e));
+        }
+        Some(editor.add_object(PdfObject::Dictionary(vri_dict)))
+    };
+
+    // Assemble the /DSS dict, merging with the existing pool arrays.
+    let mut dss_dict = match &existing {
+        Some(d) => d.clone(),
+        None => PdfDict::new(),
+    };
+    dss_dict.insert(
+        "Certs".to_owned(),
+        merge_pool(&existing, "Certs", pool_certs),
+    );
+    dss_dict.insert(
+        "OCSPs".to_owned(),
+        merge_pool(&existing, "OCSPs", pool_ocsps),
+    );
+    dss_dict.insert("CRLs".to_owned(), merge_pool(&existing, "CRLs", pool_crls));
+    if let Some(id) = vri_id {
+        dss_dict.insert("VRI".to_owned(), PdfObject::Reference(id, 0));
+    }
+
+    // Write: reuse the existing /DSS object when present, else add + link.
+    let dss_id = match cat_dict.get("DSS") {
+        Some(PdfObject::Reference(id, _)) => {
+            let id = *id;
+            editor.replace_object(id, PdfObject::Dictionary(dss_dict));
+            id
+        }
+        _ => {
+            let id = editor.add_object(PdfObject::Dictionary(dss_dict));
+            cat_dict.insert("DSS".to_owned(), PdfObject::Reference(id, 0));
+            editor.replace_object(catalog_id, PdfObject::Dictionary(cat_dict));
+            id
+        }
+    };
+    let _ = dss_id;
+    Ok(())
+}
+
+/// Add-or-reuse a DER payload in the shared DSS object pool.
+///
+/// Reuses the existing stream object when identical bytes are already pooled
+/// (keyed by DER bytes); otherwise adds a new raw stream object.
+fn add_or_ref(
+    editor: &mut crate::editor::PdfEditor,
+    der: &[u8],
+    refs: &mut Vec<PdfObject>,
+    map: &mut std::collections::HashMap<Vec<u8>, u32>,
+) -> Result<()> {
+    if let Some(id) = map.get(der) {
+        refs.push(PdfObject::Reference(*id, 0));
+        return Ok(());
+    }
+    let id = editor.add_object(PdfObject::Stream(Box::new(PdfStream {
+        dict: {
+            let mut d = PdfDict::new();
+            d.insert("Type".to_owned(), PdfObject::Name("X509CRL".to_owned()));
+            d
+        },
+        raw_data: der.to_vec(),
+    })));
+    map.insert(der.to_vec(), id);
+    refs.push(PdfObject::Reference(id, 0));
+    Ok(())
+}
+
+/// Seed the dedup map from an existing pool array (object id → payload bytes).
+fn collect_pool_entries(
+    editor: &crate::editor::PdfEditor,
+    arr: Option<&PdfObject>,
+    map: &mut std::collections::HashMap<Vec<u8>, u32>,
+) -> Result<()> {
+    if let Some(PdfObject::Array(items)) = arr {
+        for it in items {
+            if let PdfObject::Reference(id, _) = it {
+                let id = *id;
+                if let Ok(PdfObject::Stream(s)) = editor.get_object(id) {
+                    map.insert(s.raw_data.clone(), id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Merge added refs into an existing pool array (dedup by reference equality).
+fn merge_pool(existing: &Option<PdfDict>, key: &str, added: Vec<PdfObject>) -> PdfObject {
+    let mut all: Vec<PdfObject> = existing
+        .as_ref()
+        .and_then(|d| d.get(key).cloned())
+        .map(|v| match v {
+            PdfObject::Array(items) => items,
+            _ => vec![],
+        })
+        .unwrap_or_default();
+    for r in added {
+        if !all.contains(&r) {
+            all.push(r);
+        }
+    }
+    PdfObject::Array(all)
+}
 
 #[cfg(test)]
 mod tests {

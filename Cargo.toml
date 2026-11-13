@@ -27,6 +27,7 @@ cbc = { version = "0.1", optional = true }
 hmac = { version = "0.12", optional = true }
 base64 = { version = "0.21", optional = true }
 rsa = { version = "0.9", optional = true, features = ["sha2"] }
+sha1 = { version = "0.11", optional = true }
 x509-cert = { version = "0.2", optional = true }
 # Random IV source for AES-CBC encryption on write. The `js` feature routes to
 # `crypto.getRandomValues` on wasm32; native targets use the OS RNG.
@@ -61,12 +62,13 @@ env_logger = { version = "0.11", optional = true }
 # Native only — not included in any WASM feature set.
 uniffi = { version = "0.25", optional = true }
 
+
 [features]
 crypto = ["dep:md-5", "dep:sha2", "dep:aes", "dep:cbc", "dep:hmac", "dep:base64", "dep:getrandom"]
 render = ["dep:tiny-skia", "dep:fontdue", "dep:zune-jpeg"]
 writer = []
 forms  = ["writer"]
-signatures = ["dep:rsa", "dep:x509-cert", "crypto", "writer"]
+signatures = ["dep:rsa", "dep:x509-cert", "dep:sha1", "crypto", "writer"]
 js-actions = ["dep:rquickjs"]
 search = ["dep:regex"]
 # C FFI layer — raw extern "C" functions for native mobile integration (Phase 4a).
@@ -117,6 +119,9 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 axum-test = "14"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.4", features = ["util"] }
+rsa = "0.9"
+sha2 = "0.10"
+x509-cert = "0.2"
 
 [[bench]]
 name = "render_bench"

@@ -308,7 +308,7 @@ fn find_timestamp_token(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
 }
 
 /// Scan a signedAttrs SET body for the `messageDigest` OCTET STRING value.
-fn find_message_digest_value(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
+pub(crate) fn find_message_digest_value(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
     let mut cur = attrs_body;
     while !cur.is_empty() {
         let (tag, attr_val, rest) =

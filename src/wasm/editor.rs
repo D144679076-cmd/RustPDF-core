@@ -1434,6 +1434,9 @@ impl WasmEditor {
             reason: None,
             location: None,
             contact_info: None,
+            ltv: false,
+            ltv_crls: Vec::new(),
+            ltv_ocsps: Vec::new(),
         };
         let signed = crate::signatures::sign_document(
             &self.original_bytes,
@@ -1474,14 +1477,36 @@ fn sigs_to_json(results: &[crate::signatures::SignatureVerification]) -> String 
                 Some(t) => format!(",\"timestamp\":{}", super::json_str(t)),
                 None => String::new(),
             };
+            let ts_trusted = match r.timestamp_trusted {
+                Some(v) => format!(",\"timestamp_trusted\":{}", v),
+                None => String::new(),
+            };
+            let chain = match &r.chain {
+                Some(c) => format!(
+                    ",\"chain_valid\":{},\"chain_complete\":{},\"chain_len\":{}",
+                    c.chain_valid, c.chain_complete, c.chain_len
+                ),
+                None => String::new(),
+            };
+            let revocation = format!(
+                ",\"revocation\":\"{}\"",
+                match r.revocation {
+                    crate::signatures::RevocationStatus::Good => "good",
+                    crate::signatures::RevocationStatus::Revoked => "revoked",
+                    crate::signatures::RevocationStatus::Unknown => "unknown",
+                }
+            );
             format!(
-                "{{\"field_name\":{},\"valid\":{},\"covers_whole_file\":{}{}{}{}}}",
+                "{{\"field_name\":{},\"valid\":{},\"covers_whole_file\":{}{}{}{}{}{}{}}}",
                 super::json_str(&r.field_name),
                 r.signature_valid,
                 r.covers_whole_file,
                 signer,
                 error,
                 timestamp,
+                ts_trusted,
+                chain,
+                revocation,
             )
         })
         .collect();

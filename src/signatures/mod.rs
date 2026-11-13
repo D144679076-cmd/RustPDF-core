@@ -21,12 +21,16 @@
 //! ISO 32000-2 §12.8.4) — pooled certs/OCSP/CRLs + per-signature `/VRI` —
 //! read-only, lazily resolved.
 
+pub mod chain;
 pub(crate) mod cms;
 pub(crate) mod cms_parse;
 pub mod dss;
+pub mod revocation;
 pub mod signer;
 pub mod verifier;
 
-pub use dss::{parse_dss, DocumentSecurityStore, DssItem, DssPayload, VriInfo};
+pub use chain::{validate_chain, ChainOutcome};
+pub use dss::{parse_dss, DocumentSecurityStore, DssItem, DssPayload, VriEntry, VriInfo};
+pub use revocation::{parse_ocsp_response, RevocationStatus, SingleOcspResponse};
 pub use signer::{sign_document, SignatureOptions};
 pub use verifier::{verify_signatures, SignatureVerification};

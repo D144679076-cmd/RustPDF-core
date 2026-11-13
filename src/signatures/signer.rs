@@ -30,7 +30,7 @@ const BYTERANGE_PLACEHOLDER_LEN: usize = BYTERANGE_PLACEHOLDER.len(); // 53
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Options controlling signature field placement and metadata.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SignatureOptions {
     /// Visible signature field rectangle `[x1, y1, x2, y2]` in PDF user space.
     pub rect: [f64; 4],
@@ -44,6 +44,18 @@ pub struct SignatureOptions {
     pub location: Option<String>,
     /// Optional contact info (`/ContactInfo`).
     pub contact_info: Option<String>,
+    /// Long-Term Validation: after signing, append a `Catalog /DSS`
+    /// (ISO 32000-2 §12.8.4) in an incremental update carrying the embedded
+    /// certificate pool plus `ltv_crls` / `ltv_ocsps` revocation material.
+    /// The DSS update sits *outside* the signed `/ByteRange` — correct per
+    /// spec, but note `covers_whole_file` will report `false` afterwards.
+    pub ltv: bool,
+    /// CRL DERs embedded into the `/DSS /CRLs` pool when `ltv` is set
+    /// (caller-supplied — offline signing cannot fetch; use a TSA/CRL feed
+    /// out-of-band). Empty → certs-only DSS.
+    pub ltv_crls: Vec<Vec<u8>>,
+    /// OCSP response DERs embedded into `/DSS /OCSPs` when `ltv` is set.
+    pub ltv_ocsps: Vec<Vec<u8>>,
 }
 
 // ── Public signing API ────────────────────────────────────────────────────────
@@ -109,6 +121,43 @@ pub fn sign_document(
     // Pad with zeros to fill the reserved hex slot exactly.
     let padded: String = format!("{:0<width$}", hex_sig, width = RESERVED_SIG_SIZE * 2);
     patch_bytes(&mut pdf, contents_offset + 1, padded.as_bytes()); // +1 skips '<'
+
+    // Step 8 (optional): LTV — append Catalog /DSS in an incremental update
+    // after the signed range. Pool = signer cert + whatever chain the CMS
+    // carries; revocation material from the caller (offline signing cannot
+    // fetch — out-of-band TSA/CRL feed).
+    if options.ltv {
+        use sha1::{Digest, Sha1};
+        let vri_key = {
+            let digest = Sha1::digest(&cms_der);
+            digest
+                .iter()
+                .map(|b| format!("{:02X}", b))
+                .collect::<String>()
+        };
+        let chain_certs = match super::cms_parse::parse_cms_signed_data(&cms_der) {
+            Ok(parsed) => parsed
+                .certificates
+                .iter()
+                .map(|c| c.to_vec())
+                .collect::<Vec<_>>(),
+            Err(_) => vec![cert_der.to_vec()],
+        };
+        let mut editor = crate::editor::PdfEditor::open(pdf.clone())?;
+        super::dss::write_dss(
+            &mut editor,
+            &[super::dss::VriEntry {
+                signature_hash_hex: vri_key,
+                certs: chain_certs,
+                ocsps: options.ltv_ocsps.clone(),
+                crls: options.ltv_crls.clone(),
+            }],
+            &[],
+            &[],
+            &[],
+        )?;
+        pdf = editor.save_append(&pdf)?;
+    }
 
     Ok(pdf)
 }
