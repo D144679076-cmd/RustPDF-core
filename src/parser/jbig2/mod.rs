@@ -2,8 +2,10 @@
 //! (Apache 2.0), covering the segment types used by PDF's `/JBIG2Decode`
 //! filter: symbol dictionaries (0), text regions (4/6/7), pattern
 //! dictionaries (16), halftone regions (20/22/23), generic regions
-//! (36/38/39, MMR + arithmetic), custom Huffman tables (53) and page
-//! information (48).
+//! (36/38/39, MMR + arithmetic), standalone generic refinement regions
+//! (40/42/43, arithmetic; reference bitmap from a stored intermediate
+//! region), custom Huffman tables (53) and page information (48, with
+//! dynamic growth for an unknown page height).
 //!
 //! The public entry point is [`decode`], which mirrors pdf.js
 //! `parseJbig2Chunks`: it processes the optional `/JBIG2Globals` segment

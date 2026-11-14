@@ -4,7 +4,7 @@
 //! (Apache 2.0).
 
 use super::dec::{log2, Bitmap, DecodeCtx, Reader};
-use super::generic::{decode_bitmap, AtPixel};
+use super::generic::{decode_bitmap, decode_refinement, AtPixel};
 use super::halftone::{decode_halftone_region, decode_pattern_dictionary};
 use super::huffman::{decode_tables_segment, read_u16, read_u32, HuffmanTable};
 use super::symbol::{
@@ -82,7 +82,25 @@ pub fn read_segment_header(data: &[u8], start: usize) -> Result<SegmentHeader> {
     // else is rejected at parse time like the reference.
     if !matches!(
         kind,
-        0 | 4 | 6 | 7 | 16 | 20 | 22 | 23 | 36 | 38 | 39 | 48 | 49 | 50 | 51 | 53 | 62
+        0 | 4
+            | 6
+            | 7
+            | 16
+            | 20
+            | 22
+            | 23
+            | 36
+            | 38
+            | 39
+            | 40
+            | 42
+            | 43
+            | 48
+            | 49
+            | 50
+            | 51
+            | 53
+            | 62
     ) {
         return Err(PdfError::filter_error(
             start + 4,
@@ -93,10 +111,17 @@ pub fn read_segment_header(data: &[u8], start: usize) -> Result<SegmentHeader> {
 
     let page_association_field_size = flags & 0x40 != 0;
     let referred_flags = data[start + 5];
-    let mut referred_to_count = ((referred_flags >> 5) & 7) as usize;
+    // 7.2.5: the referred-to count lives in the top three bits; the low
+    // five bits are the first five retain bits. (The reference compared
+    // the *whole byte* against 7/5/6 — a latent bug that mis-parses any
+    // segment with seven referred-to segments, e.g. flags 0xe0.)
+    let referred_count_field = referred_flags >> 5;
+    let mut referred_to_count = referred_count_field as usize;
     let mut retain_bits: Vec<u8> = vec![referred_flags & 31];
     let mut position = start + 6;
-    if referred_flags == 7 {
+    if referred_count_field == 7 {
+        // Long form: 29-bit count in the next 4 bytes (overlapping the
+        // count field itself), followed by ceil(count / 8) retain bytes.
         referred_to_count = (read_u32(data, position - 1) & 0x1fff_ffff) as usize;
         position += 3;
         let bytes = (referred_to_count + 7) >> 3;
@@ -108,7 +133,7 @@ pub fn read_segment_header(data: &[u8], start: usize) -> Result<SegmentHeader> {
             position += 1;
             remaining -= 1;
         }
-    } else if referred_flags == 5 || referred_flags == 6 {
+    } else if referred_count_field == 5 || referred_count_field == 6 {
         return Err(PdfError::filter_error(
             start + 5,
             "JBIG2: invalid referred-to flags",
@@ -292,6 +317,10 @@ pub struct Visitor {
     symbols: HashMap<u32, Vec<Bitmap>>,
     patterns: HashMap<u32, Vec<Bitmap>>,
     custom_tables: HashMap<u32, HuffmanTable>,
+    /// Intermediate region bitmaps (7.4.5.3 generic region type 36,
+    /// 7.4.7 refinement type 40), keyed by segment number — consumed by
+    /// later standalone refinement segments (7.4.7).
+    stored: HashMap<u32, Bitmap>,
 }
 
 impl Visitor {
@@ -313,6 +342,17 @@ impl Visitor {
         );
     }
 
+    /// Store an intermediate region bitmap under its segment number
+    /// (7.4.5.3 / 7.4.7), for later consumption by refinement segments.
+    pub fn store_bitmap(&mut self, segment_number: u32, bitmap: Bitmap) {
+        self.stored.insert(segment_number, bitmap);
+    }
+
+    /// Look up a previously stored intermediate region bitmap.
+    pub fn stored_bitmap(&self, segment_number: u32) -> Option<&Bitmap> {
+        self.stored.get(&segment_number)
+    }
+
     /// OR/XOR a decoded region bitmap into the page buffer
     /// (reference `drawBitmap`). Out-of-page pixels are dropped, matching
     /// the reference's silent `Uint8ClampedArray` OOB semantics.
@@ -328,6 +368,25 @@ impl Visitor {
         };
         let width = region.width as usize;
         let height = region.height as usize;
+        // Unknown page height (7.4.9, height field 0xffffffff): the page
+        // grows on demand to fit each region — the jbig2dec/PDFium
+        // behaviour. The reference allocates a zero-height buffer and
+        // silently drops every row, producing an empty image.
+        if page.height.is_none() && row_size > 0 && height > 0 {
+            let needed = region.y as u64 + region.height as u64;
+            let rows = (self.buffer.len() / row_size) as u64;
+            if needed > rows {
+                let needed = usize::try_from(needed)
+                    .map_err(|_| PdfError::filter_error(0, "JBIG2: page height overflow"))?;
+                let fill = if page.default_pixel_value != 0 {
+                    0xff
+                } else {
+                    0x00
+                };
+                self.buffer.resize(needed * row_size, fill);
+                self.page_height = needed as u32;
+            }
+        }
         for i in 0..height {
             let page_row = region.y as usize + i;
             if page_row >= self.page_height as usize {
@@ -629,8 +688,10 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
             )?;
             visitor.draw_bitmap(region, &bitmap)?;
         }
-        38 | 39 => {
-            // 7.4.6 Immediate[Lossless]GenericRegion
+        36 | 38 | 39 => {
+            // 7.4.6 Immediate[Lossless]GenericRegion (38/39) and
+            // 7.4.5.3 IntermediateGenericRegion (36, stored for later
+            // refinement instead of drawn on the page).
             let region = read_region_segment_information(data, position)?;
             position += REGION_INFO_LEN;
             let flags = byte_at(data, position)?;
@@ -661,7 +722,62 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
                 &mut cx.cache,
                 &data[position..end],
             )?;
-            visitor.draw_bitmap(region, &bitmap)?;
+            if header.kind == 36 {
+                visitor.store_bitmap(header.number, bitmap);
+            } else {
+                visitor.draw_bitmap(region, &bitmap)?;
+            }
+        }
+        40 | 42 | 43 => {
+            // 7.4.7 Generic refinement region (standalone): the reference
+            // bitmap comes from a previously stored intermediate region
+            // (or symbol dictionary bitmap), decoding is arithmetic-only.
+            // 40 stores the refined result, 42/43 draw it on the page.
+            let region = read_region_segment_information(data, position)?;
+            position += REGION_INFO_LEN;
+            let flags = byte_at(data, position)?;
+            position += 1;
+            let template = flags & 1;
+            let prediction = flags & 2 != 0;
+            let mut at: Vec<AtPixel> = Vec::new();
+            if template == 0 {
+                for _ in 0..2 {
+                    at.push(AtPixel {
+                        x: read_int8(data, position)? as i32,
+                        y: read_int8(data, position + 1)? as i32,
+                    });
+                    position += 2;
+                }
+            }
+            let reference = header
+                .referred_to
+                .first()
+                .and_then(|num| visitor.stored_bitmap(*num))
+                .ok_or_else(|| {
+                    PdfError::filter_error(
+                        segment.start,
+                        "JBIG2: refinement region has no referred-to stored bitmap",
+                    )
+                })?
+                .clone();
+            let mut cx = visitor.region_ctx(data, position, end);
+            let bitmap = decode_refinement(
+                region.width,
+                region.height,
+                template,
+                &reference,
+                0,
+                0,
+                prediction,
+                &at,
+                &mut cx.decoder,
+                &mut cx.cache,
+            )?;
+            if header.kind == 40 {
+                visitor.store_bitmap(header.number, bitmap);
+            } else {
+                visitor.draw_bitmap(region, &bitmap)?;
+            }
         }
         48 => {
             // 7.4.9 Page information
@@ -727,11 +843,17 @@ pub fn decode_chunks(chunks: &[&[u8]]) -> Result<(u32, u32, Vec<u8>)> {
         let segments = read_segments(data, 0, data.len(), false)?;
         process_segments(&segments, &mut visitor)?;
     }
-    if visitor.page_info.is_none() {
+    let Some(page) = visitor.page_info else {
         return Err(PdfError::filter_error(
             0,
             "JBIG2: no page information segment",
         ));
-    }
-    Ok((visitor.page_width, visitor.page_height, visitor.buffer))
+    };
+    let row_size = ((page.width + 7) >> 3) as usize;
+    // Unknown page height: the effective height is however many rows the
+    // page buffer grew to while drawing the regions.
+    let height = page
+        .height
+        .unwrap_or((visitor.buffer.len().checked_div(row_size).unwrap_or(0)) as u32);
+    Ok((page.width, height, visitor.buffer))
 }

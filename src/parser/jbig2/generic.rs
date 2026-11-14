@@ -285,7 +285,7 @@ pub fn decode_bitmap(
     let mut ltp = 0u32;
     let mut context_label: u32 = 0;
 
-    for i in 0..height {
+    for i in 0..height as usize {
         if prediction {
             let sltp = decoder.read_bit(contexts, pseudo_pixel_context as usize);
             ltp ^= sltp;
@@ -294,7 +294,7 @@ pub fn decode_bitmap(
                 if i == 0 {
                     bitmap.push(vec![0u8; w]);
                 } else {
-                    bitmap.push(bitmap[i as usize - 1].clone());
+                    bitmap.push(bitmap[i - 1].clone());
                 }
                 continue;
             }
@@ -333,7 +333,7 @@ pub fn decode_bitmap(
                 }
             }
             let pixel = decoder.read_bit(contexts, context_label as usize);
-            bitmap[i as usize][j] = pixel as u8;
+            bitmap[i][j] = pixel as u8;
         }
     }
     Ok(bitmap)
@@ -378,7 +378,7 @@ pub fn decode_refinement(
     let w = width as usize;
     let mut bitmap: Bitmap = Vec::with_capacity(height as usize);
     let mut ltp = 0u32;
-    for i in 0..height {
+    for i in 0..height as usize {
         if prediction {
             let pseudo = REFINEMENT_REUSED_CONTEXTS[template_index as usize];
             let sltp = decoder.read_bit(contexts, pseudo as usize);
@@ -390,8 +390,11 @@ pub fn decode_refinement(
                 ));
             }
         }
-        let mut row = vec![0u8; w];
-        for (j, cell) in row.iter_mut().enumerate() {
+        // The current row is pushed before the pixel loop: refinement
+        // coding templates read already-decoded left neighbours from the
+        // same row (pdf.js pushes `row` before its pixel loop too).
+        bitmap.push(vec![0u8; w]);
+        for j in 0..w {
             let mut context_label: u32 = 0;
             for e in &coding {
                 let i0 = i as i32 + e.y;
@@ -414,9 +417,8 @@ pub fn decode_refinement(
                 }
             }
             let pixel = decoder.read_bit(contexts, context_label as usize);
-            *cell = pixel as u8;
+            bitmap[i][j] = pixel as u8;
         }
-        bitmap.push(row);
     }
     Ok(bitmap)
 }

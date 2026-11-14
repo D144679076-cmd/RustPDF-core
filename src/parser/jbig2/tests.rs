@@ -131,3 +131,131 @@ fn invalid_segment_type_rejected() {
 fn empty_stream_errors() {
     assert!(decode(&[], None).is_err());
 }
+
+// --- regressions: 7.2.5 referred-to count field (top three bits) ---
+
+#[test]
+fn segment_header_referred_count_7_long_form() {
+    // Count field 7 (flags 0xe0) must take the long form: 29-bit count +
+    // retain bytes + seven one-byte referred-to numbers. The old code
+    // compared the whole byte against 7 and mis-parsed this as count 0.
+    let stream: Vec<u8> = [
+        0x00, 0x00, 0x00, 0x01, // segment number 1
+        0x31, // flags: kind 49 (EndOfFile, no-op)
+        0xe0, // referred-to flags: count field 7 -> long form
+        0x00, 0x00, 0x07, // count = 7
+        0x00, // retain bits (1 byte for 7 refs)
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, // 7 referred numbers
+        0x01, // page association
+        0x00, 0x00, 0x00, 0x00, // length 0
+    ]
+    .to_vec();
+    let segments = segments::read_segments(&stream, 0, stream.len(), false).expect("header parse");
+    assert_eq!(segments.len(), 1);
+    assert_eq!(
+        segments[0].header.referred_to,
+        vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]
+    );
+}
+
+#[test]
+fn segment_header_count_field_zero_no_error() {
+    // Referred-to flags byte 0x07: count field 0, retain bits 00111.
+    // The old whole-byte `== 7` check wrongly took the long form here.
+    let stream: Vec<u8> = [
+        0x00, 0x00, 0x00, 0x01, 0x31, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00,
+    ]
+    .to_vec();
+    let segments = segments::read_segments(&stream, 0, stream.len(), false).expect("header parse");
+    assert_eq!(segments[0].header.referred_to.len(), 0);
+}
+
+#[test]
+fn segment_header_count_field_5_6_rejected() {
+    // Count fields 5 and 6 are reserved (7.2.5) — error, not panic (R1).
+    for flags in [0xa0u8, 0xc0] {
+        let stream: Vec<u8> = [
+            0x00, 0x00, 0x00, 0x01, 0x31, flags, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ]
+        .to_vec();
+        assert!(
+            segments::read_segments(&stream, 0, stream.len(), false).is_err(),
+            "count field {flags:#x} must be rejected"
+        );
+    }
+}
+
+// --- unknown page height (7.4.9): dynamic page growth ---
+
+#[test]
+fn unknown_page_height_dynamic_growth() {
+    // Fixture 1 with the page-info height field patched to 0xffffffff:
+    // the page must grow to fit the drawn region and the reported height
+    // must be the number of rows actually drawn (the old code produced
+    // an empty image).
+    let mut stream = MMR_STREAM.clone();
+    stream[15..19].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+    let (w, h, buf) = decode_stream(&stream);
+    assert_eq!((w, h), (16, 4));
+    assert_eq!(buf, MMR_EXPECT);
+}
+
+// --- 7.4.7 standalone generic refinement segments (40/42/43) ---
+
+#[test]
+fn intermediate_region_stored_then_refinement() {
+    // Page info (16x4) from fixture 1, then an intermediate generic
+    // region (36) with the fixture's MMR-coded bitmap (stored, not
+    // drawn), then a standalone refinement region (40) referring to it
+    // (arithmetic-coded; output stored under the refinement segment).
+    let mut stream = MMR_STREAM[..30].to_vec(); // page info segment + data
+                                                // Seg 2: number 2, kind 36, no refs, page 1, length 31.
+    stream.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x02, 0x24, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1f,
+    ]);
+    stream.extend_from_slice(&MMR_STREAM[41..72]); // region info + MMR data
+                                                   // Seg 3: number 3, kind 40, referred count 1 (0x20) referring to
+                                                   // seg 2, page 1, length 26.
+    stream.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x03, 0x28, 0x20, 0x02, 0x01, 0x00, 0x00, 0x00, 0x1a,
+    ]);
+    // Region info: 16x4 at (0,0), operator OR (byte 0x00 in the last 5 bytes).
+    stream.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ]);
+    // Refinement flags: template 0, no TPGRON.
+    stream.push(0x00);
+    // Two AT pixels: (1, 0) and (0, 1).
+    stream.extend_from_slice(&[0x01, 0x00, 0x00, 0x01]);
+    // A few arithmetic-coded bytes — must decode without panicking (R1).
+    stream.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+
+    let mut visitor = segments::Visitor::default();
+    let segments = segments::read_segments(&stream, 0, stream.len(), false).expect("parse");
+    segments::process_segments(&segments, &mut visitor).expect("process");
+    // Intermediate region stored under seg 2, refinement output under seg 3.
+    let stored2 = visitor.stored_bitmap(2).expect("seg 2 stored");
+    assert_eq!(stored2.len(), 4); // 4 rows of 16 px
+    let stored3 = visitor.stored_bitmap(3).expect("seg 3 stored");
+    assert_eq!(stored3.len(), 4);
+}
+
+#[test]
+fn refinement_missing_reference_errors() {
+    // A refinement segment referring to a segment with no stored bitmap
+    // must error, not panic (R1).
+    let mut stream = MMR_STREAM[..30].to_vec(); // page info only
+                                                // Seg 2: number 2, kind 40, refers to segment 9 (never stored, 0x20),
+                                                // page 1, length 22 (region info + flags + 2 AT pixels).
+    stream.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x02, 0x28, 0x20, 0x09, 0x01, 0x00, 0x00, 0x00, 0x16,
+    ]);
+    stream.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01,
+    ]);
+    let mut visitor = segments::Visitor::default();
+    let segments = segments::read_segments(&stream, 0, stream.len(), false).expect("parse");
+    assert!(segments::process_segments(&segments, &mut visitor).is_err());
+}
