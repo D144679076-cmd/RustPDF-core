@@ -127,6 +127,12 @@ pub struct ContentInterpreter {
     xobject_stack: HashSet<u32>,
     /// Depth of nested Type 3 charproc executions (recursion guard).
     type3_depth: usize,
+    /// Optional-content visibility filter built from the catalog
+    /// (`/OCProperties`). `None` for documents without layers.
+    ocg: Option<crate::document::ocg::OcgFilter>,
+    /// Marked-content visibility stack: one entry per `/BDC`, `true` when
+    /// that sequence is hidden by optional content.
+    oc_stack: Vec<bool>,
 }
 
 const MAX_ERRORS: u32 = 2000;
@@ -142,6 +148,76 @@ impl ContentInterpreter {
             error_count: 0,
             xobject_stack: HashSet::new(),
             type3_depth: 0,
+            ocg: None,
+            oc_stack: Vec::new(),
+        }
+    }
+
+    /// Build the optional-content filter when interpreting with a document.
+    ///
+    /// Runs once per top-level `interpret_iter` call; nested Form XObject
+    /// executions reuse it. Documents without `/OCProperties` stay `None`
+    /// (zero overhead).
+    fn ensure_ocg(&mut self, doc: Option<&PdfDocument>) {
+        if self.ocg.is_none() {
+            if let Some(doc) = doc {
+                self.ocg = crate::document::ocg::OcgFilter::from_document(doc);
+            }
+        }
+    }
+
+    /// Whether any enclosing marked-content sequence is hidden by optional
+    /// content.
+    fn oc_hidden(&self) -> bool {
+        self.oc_stack.iter().any(|h| *h)
+    }
+
+    /// Whether the `/OC` value on a property dictionary hides content.
+    ///
+    /// Returns `false` when no filter is loaded, the property dict is
+    /// malformed, or the object evaluates visible.
+    fn oc_hides(&self, oc_obj: &PdfObject, doc: Option<&PdfDocument>) -> bool {
+        match (self.ocg.as_ref(), doc) {
+            (Some(filter), Some(doc)) => filter.oc_visibility(oc_obj, doc) == Some(false),
+            _ => false,
+        }
+    }
+
+    /// Evaluate the optional-content state of a `BDC` property operand.
+    ///
+    /// The operand is either a property dictionary (direct) or a name
+    /// looked up in the page's `/Resources /Properties` dictionary. The
+    /// property dict gates content through its `/OC` key.
+    fn oc_hides_marked(
+        &self,
+        props: &PdfObject,
+        doc: &PdfDocument,
+        resources: Option<&crate::parser::objects::PdfDict>,
+    ) -> bool {
+        let props_dict = match props {
+            PdfObject::Dictionary(_) => Some(props.clone()),
+            PdfObject::Name(name) => {
+                let properties = resources.and_then(|res| res.get("Properties")).cloned();
+                let properties = properties.and_then(|p| doc.resolve(&p).ok());
+                let PdfObject::Dictionary(pd) = properties.unwrap_or(PdfObject::Null) else {
+                    return false;
+                };
+                pd.get(name).cloned()
+            }
+            _ => None,
+        };
+        let Some(props_dict) = props_dict else {
+            return false;
+        };
+        let Ok(props_dict) = doc.resolve(&props_dict) else {
+            return false;
+        };
+        let PdfObject::Dictionary(d) = props_dict else {
+            return false;
+        };
+        match d.get("OC") {
+            Some(oc) => self.oc_hides(oc, Some(doc)),
+            None => false,
         }
     }
 
@@ -178,6 +254,7 @@ impl ContentInterpreter {
     where
         I: Iterator<Item = Result<Operation>>,
     {
+        self.ensure_ocg(doc);
         for op_result in ops {
             if self.error_count >= MAX_ERRORS {
                 log::warn!(
@@ -321,32 +398,44 @@ impl ContentInterpreter {
                 self.current_point = Some((x, y));
             }
 
-            // --- Path Painting ---
+            // --- Path Painting (suppressed inside hidden optional content) ---
             Operator::Stroke => {
-                device.stroke_path(&self.current_path, &self.gfx.current);
+                if !self.oc_hidden() {
+                    device.stroke_path(&self.current_path, &self.gfx.current);
+                }
                 self.current_path.clear();
             }
             Operator::CloseStroke => {
                 self.current_path.close();
-                device.stroke_path(&self.current_path, &self.gfx.current);
+                if !self.oc_hidden() {
+                    device.stroke_path(&self.current_path, &self.gfx.current);
+                }
                 self.current_path.clear();
             }
             Operator::Fill | Operator::FillCompat => {
-                device.fill_path(&self.current_path, &self.gfx.current, FillRule::NonZero);
+                if !self.oc_hidden() {
+                    device.fill_path(&self.current_path, &self.gfx.current, FillRule::NonZero);
+                }
                 self.current_path.clear();
             }
             Operator::FillEvenOdd => {
-                device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
+                if !self.oc_hidden() {
+                    device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
+                }
                 self.current_path.clear();
             }
             Operator::FillStroke => {
-                device.fill_path(&self.current_path, &self.gfx.current, FillRule::NonZero);
-                device.stroke_path(&self.current_path, &self.gfx.current);
+                if !self.oc_hidden() {
+                    device.fill_path(&self.current_path, &self.gfx.current, FillRule::NonZero);
+                    device.stroke_path(&self.current_path, &self.gfx.current);
+                }
                 self.current_path.clear();
             }
             Operator::FillStrokeEvenOdd => {
-                device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
-                device.stroke_path(&self.current_path, &self.gfx.current);
+                if !self.oc_hidden() {
+                    device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
+                    device.stroke_path(&self.current_path, &self.gfx.current);
+                }
                 self.current_path.clear();
             }
             Operator::CloseFillStroke => {
@@ -357,8 +446,10 @@ impl ContentInterpreter {
             }
             Operator::CloseFillStrokeEvenOdd => {
                 self.current_path.close();
-                device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
-                device.stroke_path(&self.current_path, &self.gfx.current);
+                if !self.oc_hidden() {
+                    device.fill_path(&self.current_path, &self.gfx.current, FillRule::EvenOdd);
+                    device.stroke_path(&self.current_path, &self.gfx.current);
+                }
                 self.current_path.clear();
             }
             Operator::EndPath => {
@@ -527,19 +618,29 @@ impl ContentInterpreter {
 
             // --- Inline Image ---
             Operator::InlineImage => {
-                if operands.len() >= 2 {
+                if operands.len() >= 2 && !self.oc_hidden() {
                     if let Some(PdfObject::String(data)) = operands.get(1) {
                         device.draw_image(data, &self.gfx.current);
                     }
                 }
             }
 
-            // --- Marked Content (ignored for rendering) ---
-            Operator::BeginMarkedContent
-            | Operator::BeginMarkedContentDict
-            | Operator::EndMarkedContent
-            | Operator::MarkedPoint
-            | Operator::MarkedPointDict => {}
+            // --- Marked Content ---
+            // `BDC` may carry an optional-content property dict whose /OC
+            // entry gates the sequence (ISO 32000-1 §8.11.4.4). The operand
+            // is either an inline dict or a /Properties resource name; hidden
+            // sequences suppress painting until the matching `EMC`.
+            Operator::BeginMarkedContentDict => {
+                let hidden = match (operands.get(1), doc, resources) {
+                    (Some(props), Some(doc), res) => self.oc_hides_marked(props, doc, res),
+                    _ => false,
+                };
+                self.oc_stack.push(hidden);
+            }
+            Operator::EndMarkedContent => {
+                self.oc_stack.pop();
+            }
+            Operator::BeginMarkedContent | Operator::MarkedPoint | Operator::MarkedPointDict => {}
 
             // --- Compatibility (ignored) ---
             Operator::BeginCompat | Operator::EndCompat => {}
@@ -579,9 +680,9 @@ impl ContentInterpreter {
                         };
                         if let Some(ref shading_ref) = shading_dict_obj {
                             let resolved = doc_ref.resolve(shading_ref).unwrap_or(PdfObject::Null);
-                            if matches!(resolved, PdfObject::Dictionary(_))
-                                || matches!(resolved, PdfObject::Stream(_))
-                            {
+                            let paintable = matches!(resolved, PdfObject::Dictionary(_))
+                                || matches!(resolved, PdfObject::Stream(_));
+                            if paintable && !self.oc_hidden() {
                                 device.paint_shading(&resolved, doc_ref, &self.gfx.current);
                             }
                         }
@@ -801,7 +902,9 @@ impl ContentInterpreter {
                 ],
                 stroke_text: self.text.render_mode.strokes(),
             };
-            device.draw_text_span(&span, &self.gfx.current);
+            if !self.oc_hidden() {
+                device.draw_text_span(&span, &self.gfx.current);
+            }
         }
     }
 
@@ -959,6 +1062,14 @@ impl ContentInterpreter {
             .get("Subtype")
             .and_then(|o| o.as_name())
             .unwrap_or("");
+
+        // Optional content: an XObject dictionary may carry an /OC entry
+        // (ISO 32000-1 §8.11.4.4) that hides the whole object.
+        if let Some(oc_obj) = stream.dict.get("OC") {
+            if self.oc_hides(oc_obj, Some(doc)) {
+                return Ok(());
+            }
+        }
 
         match subtype {
             "Image" => {

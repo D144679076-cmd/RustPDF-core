@@ -579,13 +579,18 @@ impl PdfEditor {
             }
         }
 
-        match trailer_encrypt {
-            #[cfg(feature = "crypto")]
+        // `trailer_encrypt` only exists under `crypto`; branch at compile time
+        // so the writer-only build (no crypto) still compiles `save_new`.
+        #[cfg(feature = "crypto")]
+        let output = match trailer_encrypt {
             Some((enc_id, file_id)) => {
                 fresh.serialize_all_encrypted(self.catalog_id, self.info_id, enc_id, &file_id)
             }
             _ => fresh.serialize_all(self.catalog_id, self.info_id, None),
-        }
+        };
+        #[cfg(not(feature = "crypto"))]
+        let output = fresh.serialize_all(self.catalog_id, self.info_id, None);
+        output
     }
 
     /// Enable encrypt-on-write for the next [`save_new`](Self::save_new).

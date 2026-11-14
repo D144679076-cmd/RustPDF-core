@@ -669,6 +669,15 @@ impl WasmEditor {
         Ok(())
     }
 
+    /// Toggle an optional content group (layer) in the default configuration.
+    ///
+    /// `layer_id` is the object number from `WasmDocument::list_layers`.
+    /// Locked layers are rejected.
+    pub fn set_layer_visibility(&mut self, layer_id: u32, visible: bool) -> Result<(), JsError> {
+        crate::document::ocg_write::set_layer_visibility(&mut self.editor, layer_id, visible)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Add a stamp annotation to a page.
     ///
     /// `name` is the stamp label, e.g. "Approved", "Draft", "Confidential".

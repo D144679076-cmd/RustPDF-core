@@ -110,6 +110,43 @@ impl WasmDocument {
         }
     }
 
+    /// Returns the optional-content layers (OCG) as a JSON string.
+    ///
+    /// Each item: `{ id, name, visible, locked, intents }` — visibility is
+    /// the default-configuration state. `id` is the object number passed to
+    /// `WasmEditor::set_layer_visibility`.
+    pub fn list_layers(&self) -> String {
+        use crate::document::ocg;
+        match ocg::layers(&self.doc) {
+            Ok(ls) => {
+                let items: Vec<String> = ls
+                    .iter()
+                    .map(|l| {
+                        let name = l
+                            .name
+                            .as_deref()
+                            .map(|n| {
+                                format!("\"{}\"", n.replace('\\', "\\\\").replace('"', "\\\""))
+                            })
+                            .unwrap_or_else(|| "null".to_string());
+                        let intents: Vec<String> =
+                            l.intents.iter().map(|i| format!("\"{i}\"")).collect();
+                        format!(
+                            r#"{{"id":{},"name":{},"visible":{},"locked":{},"intents":[{}]}}"#,
+                            l.id,
+                            name,
+                            l.visible,
+                            l.locked,
+                            intents.join(",")
+                        )
+                    })
+                    .collect();
+                format!("[{}]", items.join(","))
+            }
+            Err(_) => "[]".to_string(),
+        }
+    }
+
     /// Returns the page size as `[width_pt, height_pt]` from the page's MediaBox.
     ///
     /// Values are in PDF user-space points (1 pt = 1/72 inch).

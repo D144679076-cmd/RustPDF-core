@@ -1,0 +1,88 @@
+%PDF-2.0
+%‚„œ”
+1 0 obj
+<<
+/Type /OCG
+/Name (Red)
+>>
+endobj
+2 0 obj
+<<
+/Type /OCG
+/Name (Blue)
+>>
+endobj
+3 0 obj
+<<
+/LRed <<
+/OC 1 0 R
+>>
+/LBlue <<
+/OC 2 0 R
+>>
+>>
+endobj
+4 0 obj
+<<
+/Length 94
+>>
+stream
+/OC /LRed BDC
+1 0 0 rg 20 20 100 100 re f
+EMC
+/OC /LBlue BDC
+0 0 1 rg 150 20 100 100 re f
+EMC
+
+endstream
+endobj
+5 0 obj
+<<
+/Type /Page
+/MediaBox [0 0 300 150]
+/Contents 4 0 R
+/Resources <<
+/Properties 3 0 R
+>>
+>>
+endobj
+6 0 obj
+<<
+/Type /Pages
+/Kids [5 0 R]
+/Count 1
+>>
+endobj
+7 0 obj
+<<
+/Type /Catalog
+/Pages 6 0 R
+/OCProperties <<
+/OCGs [1 0 R 2 0 R]
+/D <<
+/Name (Default)
+/OFF [2 0 R]
+>>
+>>
+/Version /2.0
+>>
+endobj
+xref
+0 1
+0000000000 65535 f 
+1 7
+0000000015 00000 n 
+0000000059 00000 n 
+0000000104 00000 n 
+0000000170 00000 n 
+0000000314 00000 n 
+0000000422 00000 n 
+0000000479 00000 n 
+trailer
+<<
+/Size 8
+/Root 7 0 R
+>>
+startxref
+620
+%%EOF
