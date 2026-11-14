@@ -2,6 +2,10 @@
 //!
 //! Port of OpenJPEG 1.5.2 `dwt.c` `dwt_decode_tile` + `dwt_decode_1_` +
 //! `dwt_interleave_h/v` — integer lifting, exact (no rounding loss).
+//!
+//! Also hosts the irreversible 9-7 inverse transform (`idwt_real`) — the
+//! same interleave/lift structure with the CDF 9/7 floating-point lifting
+//! coefficients and normalization.
 
 /// One 1-D inverse 5-3 lifting step over `mem[0..sn+dn]` (OpenJPEG
 /// `dwt_decode_1_`): `S(i)` is at even indices, `D(i)` at odd.
@@ -148,12 +152,298 @@ pub fn gain(bandno: u8) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
+// Irreversible 9-7 inverse DWT (CDF 9/7, ISO 15444-1 Annex A.6.3/F.3.7)
+// ---------------------------------------------------------------------------
+
+/// CDF 9/7 lifting coefficients (OpenJPEG `dwt.c`, f32 precision to match
+/// the reference decoder bit-for-bit).
+const A97_ALPHA: f32 = -1.586_134_3; // predict (step a, D-stream)
+const A97_BETA: f32 = -0.052_980_12; // predict (step b, S-stream)
+const A97_GAMMA: f32 = 0.882_911_1; // update (step c, D-stream)
+const A97_DELTA: f32 = 0.443_506_85; // update (step d, S-stream)
+/// Normalization factor.
+const A97_K: f32 = 1.230_174_1;
+/// `BUG_WEIRD_TWO_INVK` (OpenJPEG `dwt.c opj_v8dwt_decode`): the D-stream
+/// is scaled by 2/K instead of 1/K; compensated in `stepsize()` by keeping
+/// the subband gain folded out (log2_gain = 0 for the 9-7 decode path).
+const A97_TWO_INV_K: f32 = 1.625_732_4;
+
+/// One 1-D inverse 9-7 lifting pass over `mem[0..sn+dn]`
+/// (OpenJPEG `opj_v8dwt_decode`).
+///
+/// The lowpass stream occupies positions `cas + 2i` (i < sn), the highpass
+/// stream `1 - cas + 2i` (i < dn). Lifting targets follow the interleaved
+/// pairing: `target(t) += c · (mem[t-1] + mem[t+1])` with the missing
+/// neighbor mirrored at band edges (OpenJPEG's loop/special-case split is
+/// exactly this clamping).
+///
+/// Order (undoes the forward transform's last step first):
+/// S *= K, D *= 2/K; then −δ on S, −γ on D, −β on S, −α on D.
+fn dwt_decode_real_1(mem: &mut [f32], sn: usize, dn: usize, cas: usize) {
+    // a = lowpass offset, b = highpass offset (opj_v8dwt_decode)
+    let (a, b) = if cas == 0 {
+        (0usize, 1usize)
+    } else {
+        (1usize, 0usize)
+    };
+    if cas == 0 {
+        if !(dn > 0 || sn > 1) {
+            return;
+        }
+    } else if !(sn > 0 || dn > 1) {
+        return;
+    }
+    let n = sn + dn;
+
+    // step 1: normalization
+    for i in 0..sn {
+        mem[a + 2 * i] *= A97_K;
+    }
+    for i in 0..dn {
+        mem[b + 2 * i] *= A97_TWO_INV_K;
+    }
+
+    // lifting helper over the stream at offset `off`
+    let upd = |mem: &mut [f32], off: usize, cnt: usize, c: f32| {
+        for i in 0..cnt {
+            let t = off + 2 * i;
+            let left = if t == 0 { t + 1 } else { t - 1 };
+            let right = if t + 1 >= n { t - 1 } else { t + 1 };
+            mem[t] += c * (mem[left] + mem[right]);
+        }
+    };
+
+    upd(mem, a, sn, -A97_DELTA); // undo forward step d (S-stream)
+    upd(mem, b, dn, -A97_GAMMA); // undo forward step c (D-stream)
+    upd(mem, a, sn, -A97_BETA); // undo forward step b (S-stream)
+    upd(mem, b, dn, -A97_ALPHA); // undo forward step a (D-stream)
+}
+
+/// Inverse lazy transform (horizontal) for the float path.
+fn interleave_real_h(mem: &mut [f32], row: &[f32], sn: usize, dn: usize, cas: usize) {
+    for (i, &v) in row[..sn].iter().enumerate() {
+        mem[cas + 2 * i] = v;
+    }
+    for (i, &v) in row[sn..sn + dn].iter().enumerate() {
+        mem[1 - cas + 2 * i] = v;
+    }
+}
+
+/// Inverse lazy transform (vertical) for the float path (stride `w`).
+fn interleave_real_v(
+    mem: &mut [f32],
+    col: impl Iterator<Item = f32>,
+    sn: usize,
+    dn: usize,
+    cas: usize,
+) {
+    let vals: Vec<f32> = col.collect();
+    for (i, &v) in vals[..sn].iter().enumerate() {
+        mem[cas + 2 * i] = v;
+    }
+    for (i, &v) in vals[sn..sn + dn].iter().enumerate() {
+        mem[1 - cas + 2 * i] = v;
+    }
+}
+
+/// `dwt_decode_real`: lift the float tile-component buffer from
+/// `numres - 1` up to `numres` resolution levels (irreversible path).
+pub fn idwt_real(data: &mut [f32], w: usize, res_dims: &[(i32, i32, i32, i32)], numres: usize) {
+    if numres < 2 {
+        return;
+    }
+    let max_dim = res_dims[..numres]
+        .iter()
+        .map(|r| ((r.2 - r.0).max(r.3 - r.1)) as usize)
+        .max()
+        .unwrap_or(0)
+        .max(2);
+    let mut mem = vec![0f32; max_dim];
+
+    let mut rw = (res_dims[0].2 - res_dims[0].0) as usize;
+    let mut rh = (res_dims[0].3 - res_dims[0].1) as usize;
+
+    for &(x0, y0, x1, y1) in &res_dims[1..numres] {
+        let n_rw = (x1 - x0) as usize;
+        let n_rh = (y1 - y0) as usize;
+        let sn_h = rw;
+        let dn_h = n_rw - sn_h;
+        let cas_h = (x0 % 2) as usize;
+
+        for j in 0..n_rh {
+            let row_start = j * w;
+            let row: Vec<f32> = data[row_start..row_start + n_rw].to_vec();
+            interleave_real_h(&mut mem, &row, sn_h, dn_h, cas_h);
+            dwt_decode_real_1(&mut mem, sn_h, dn_h, cas_h);
+            data[row_start..row_start + n_rw].copy_from_slice(&mem[..n_rw]);
+        }
+
+        let sn_v = rh;
+        let dn_v = n_rh - sn_v;
+        let cas_v = (y0 % 2) as usize;
+        for j in 0..n_rw {
+            interleave_real_v(
+                &mut mem,
+                (0..n_rh).map(|k| data[k * w + j]),
+                sn_v,
+                dn_v,
+                cas_v,
+            );
+            dwt_decode_real_1(&mut mem, sn_v, dn_v, cas_v);
+            for k in 0..n_rh {
+                data[k * w + j] = mem[k];
+            }
+        }
+
+        rw = n_rw;
+        rh = n_rh;
+    }
+}
+
+/// Irreversible band step size (OpenJPEG `tcd.c opj_tcd_init_tile`,
+/// decoder path): `(1 + mant / 2048) · 2^(Rb − expn)` with `Rb = prec`
+/// (`log2_gain = 0` for the 9-7 decode path — the BUG_WEIRD_TWO_INVK
+/// special case). ISO 15444-1 equation E-3 with gain folded out.
+pub fn stepsize(comp_prec: u32, tccp: &crate::parser::jpx::codestream::Tccp, ss_idx: usize) -> f32 {
+    let expn = tccp.expn[ss_idx] as i32;
+    let mant = *tccp.mant.get(ss_idx).unwrap_or(&0) as f64;
+    ((1.0 + mant / 2048.0) * 2f64.powi(comp_prec as i32 - expn)) as f32
+}
+
+// ---------------------------------------------------------------------------
 // Tests (R5)
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Forward 1-D CDF 9/7 (OpenJPEG `opj_dwt_encode_1_real` order):
+    /// D += α(S_i+S_{i+1}); S += β(D_{i−1}+D_i); D += γ(S_i+S_{i+1});
+    /// S += δ(D_{i−1}+D_i); S *= 1/K; D *= K.
+    pub(crate) fn forward_real_1d(a: &mut [f32], sn: usize, dn: usize, cas: usize) {
+        let (a_off, b_off) = if cas == 0 {
+            (0usize, 1usize)
+        } else {
+            (1usize, 0usize)
+        };
+        let n = sn + dn;
+        let upd = |mem: &mut [f32], off: usize, cnt: usize, c: f32| {
+            for i in 0..cnt {
+                let t = off + 2 * i;
+                let left = if t == 0 { t + 1 } else { t - 1 };
+                let right = if t + 1 >= n { t - 1 } else { t + 1 };
+                mem[t] += c * (mem[left] + mem[right]);
+            }
+        };
+        upd(a, b_off, dn, A97_ALPHA);
+        upd(a, a_off, sn, A97_BETA);
+        upd(a, b_off, dn, A97_GAMMA);
+        upd(a, a_off, sn, A97_DELTA);
+        for i in 0..sn {
+            a[a_off + 2 * i] /= A97_K;
+        }
+        for i in 0..dn {
+            // mirror of the decoder's two_invK scaling (the test forward is
+            // the exact inverse of `dwt_decode_real_1`, not the OpenJPEG
+            // encoder — cross-encoder parity is covered by the fixtures)
+            a[b_off + 2 * i] /= A97_TWO_INV_K;
+        }
+    }
+
+    /// Forward 2-D 9-7 over res dims (test-only helper).
+    fn forward_real_2d(
+        data: &mut [f32],
+        w: usize,
+        res_dims: &[(i32, i32, i32, i32)],
+        numres: usize,
+    ) {
+        // split from full res down to res 0
+        let mut rw = (res_dims[numres - 1].2 - res_dims[numres - 1].0) as usize;
+        let mut rh = (res_dims[numres - 1].3 - res_dims[numres - 1].1) as usize;
+        for level in (1..numres).rev() {
+            let (x0, y0, _x1, _y1) = res_dims[level];
+            let n_rw = rw;
+            let n_rh = rh;
+            let cas_h = (x0 % 2) as usize;
+            let sn_h = (n_rw + if cas_h == 0 { 1 } else { 0 }) >> 1;
+            let dn_h = n_rw - sn_h;
+            let mut row = vec![0f32; n_rw];
+            for j in 0..n_rh {
+                row.copy_from_slice(&data[j * w..j * w + n_rw]);
+                forward_real_1d(&mut row, sn_h, dn_h, cas_h);
+                // polyphase deinterleave: lowpass to [0..sn), highpass after
+                let mut out = vec![0f32; n_rw];
+                for i in 0..sn_h {
+                    out[i] = row[cas_h + 2 * i];
+                }
+                for i in 0..dn_h {
+                    out[sn_h + i] = row[1 - cas_h + 2 * i];
+                }
+                data[j * w..j * w + n_rw].copy_from_slice(&out);
+            }
+            let cas_v = (y0 % 2) as usize;
+            let sn_v = (n_rh + if cas_v == 0 { 1 } else { 0 }) >> 1;
+            let dn_v = n_rh - sn_v;
+            let mut col = vec![0f32; n_rh];
+            for j in 0..n_rw {
+                for k in 0..n_rh {
+                    col[k] = data[k * w + j];
+                }
+                forward_real_1d(&mut col, sn_v, dn_v, cas_v);
+                let mut out = vec![0f32; n_rh];
+                for i in 0..sn_v {
+                    out[i] = col[cas_v + 2 * i];
+                }
+                for i in 0..dn_v {
+                    out[sn_v + i] = col[1 - cas_v + 2 * i];
+                }
+                for k in 0..n_rh {
+                    data[k * w + j] = out[k];
+                }
+            }
+            rw = sn_h;
+            rh = sn_v;
+        }
+    }
+
+    #[test]
+    fn idwt_real_roundtrip_exact() {
+        // pseudo-random 16×16 tile, 3 resolution levels
+        let w = 16usize;
+        let mut orig = Vec::with_capacity(w * w);
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..w * w {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            orig.push(((seed >> 33) % 256) as f32);
+        }
+        let res_dims: Vec<(i32, i32, i32, i32)> = (0..3)
+            .map(|l| (0, 0, (16 >> (2 - l)) as i32, (16 >> (2 - l)) as i32))
+            .collect();
+        let mut buf = orig.clone();
+        forward_real_2d(&mut buf, w, &res_dims, 3);
+        idwt_real(&mut buf, w, &res_dims, 3);
+        for (o, r) in orig.iter().zip(buf.iter()) {
+            assert!((o - r).abs() < 1e-3, "9-7 roundtrip diverges: {o} vs {r}");
+        }
+    }
+
+    #[test]
+    fn idwt_real_dc_preserved() {
+        // constant tile must stay constant through forward+inverse
+        let w = 8usize;
+        let res_dims: Vec<(i32, i32, i32, i32)> = (0..3)
+            .map(|l| (0, 0, (8 >> (2 - l)) as i32, (8 >> (2 - l)) as i32))
+            .collect();
+        let mut buf = vec![100f32; w * w];
+        forward_real_2d(&mut buf, w, &res_dims, 3);
+        idwt_real(&mut buf, w, &res_dims, 3);
+        for &v in buf.iter() {
+            assert!((v - 100.0).abs() < 1e-3, "DC not preserved: {v}");
+        }
+    }
 
     /// `int_ceildivpow2(a, b)` — ceiling(a / 2^b) with C division semantics.
     fn ceildivpow2(a: i32, b: u32) -> i32 {

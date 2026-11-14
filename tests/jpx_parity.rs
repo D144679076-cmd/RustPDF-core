@@ -59,3 +59,34 @@ fn two_tile_gray_matches_reference() {
         "tiled decode differs from OpenJPEG reference"
     );
 }
+
+/// Lossy 9-7 decodes are float paths — OpenJPEG rounding may differ by ±1
+/// on 8-bit output. Parity = max abs diff ≤ 2.
+fn lossy_max_diff(name: &str, comps: usize) {
+    let (data, reference) = fixture(name);
+    let img = jpx::decode(&data).expect("decode lossy fixture");
+    let (w, h, n, pixels) = img.interleaved_u8();
+    assert_eq!(n, comps, "component count");
+    let _ = (w, h);
+    let max = pixels
+        .iter()
+        .zip(reference.iter())
+        .map(|(a, b)| (i32::from(*a) - i32::from(*b)).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    eprintln!("{name}: max diff = {max}");
+    assert!(
+        max <= 2,
+        "{name}: lossy decode diverges from OpenJPEG reference (max {max})"
+    );
+}
+
+#[test]
+fn gray_64_lossy_close_to_reference() {
+    lossy_max_diff("jpx_gray_64_lossy", 1);
+}
+
+#[test]
+fn rgb_64_lossy_close_to_reference() {
+    lossy_max_diff("jpx_rgb_64_lossy", 3);
+}

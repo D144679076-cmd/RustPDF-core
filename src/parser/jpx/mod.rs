@@ -218,16 +218,23 @@ fn decode_tile(
 
     // Tier-1 + tile buffer assembly per component
     let mut tile_bufs: Vec<Vec<i32>> = Vec::with_capacity(ncomp);
+    let mut tile_bufs_f: Vec<Option<Vec<f32>>> = Vec::with_capacity(ncomp);
     for (ci, comp) in cs.comps.iter().enumerate() {
         let tccp = &cs.tccps[ci];
         let geom = &geoms[ci];
         let numres = tccp.num_decomps as usize + 1;
+        let reversible = tccp.qntsty == 0;
         // tile buffer spans the full tile-component size (tcd.c:
         // tilec->data is (x1 - x0) × (y1 - y0), band positions are
         // relative offsets computed from band/cblk global coords).
         let tile_w = (tcx1 - tcx0) as usize;
         let tile_h = (tcy1 - tcy0) as usize;
         let mut tile_buf = vec![0i32; tile_w * tile_h];
+        let mut tile_buf_f = if reversible {
+            None
+        } else {
+            Some(vec![0f32; tile_w * tile_h])
+        };
 
         for (resno, res) in geom.iter().enumerate() {
             for band in res.bands.iter() {
@@ -243,6 +250,18 @@ fn decode_tile(
                     geom[resno - 1].y1 - geom[resno - 1].y0
                 } else {
                     0
+                };
+                // subband step-size index (res0: 0; res r band b:
+                // 3(r-1) + b, with the global bandno 1..3)
+                let ss_idx = if resno == 0 {
+                    0
+                } else {
+                    3 * (resno - 1) + band.bandno as usize
+                };
+                let step = if reversible {
+                    0.0
+                } else {
+                    wavelet::stepsize(comp.prec as u32, tccp, ss_idx)
                 };
                 for cblk in band.cblks.iter() {
                     let w = (cblk.x1 - cblk.x0).max(0) as usize;
@@ -288,8 +307,15 @@ fn decode_tile(
                             let tx_ = (x as usize) + i;
                             let ty_ = (y as usize) + j;
                             if tx_ < tile_w && ty_ < tile_h {
-                                // reversible: tmp / 2 (C truncation)
-                                tile_buf[ty_ * tile_w + tx_] = cblk_data[j * w + i] / 2;
+                                if reversible {
+                                    // reversible: tmp / 2 (C truncation)
+                                    tile_buf[ty_ * tile_w + tx_] = cblk_data[j * w + i] / 2;
+                                } else {
+                                    // irreversible: dequantize (fixed-point
+                                    // T1 magnitudes carry a ×2 factor)
+                                    tile_buf_f.as_mut().unwrap()[ty_ * tile_w + tx_] =
+                                        cblk_data[j * w + i] as f32 * step / 2.0;
+                                }
                             }
                         }
                     }
@@ -304,20 +330,28 @@ fn decode_tile(
             .iter()
             .map(|r| (r.x0 - ccx0, r.y0 - ccy0, r.x1 - ccx0, r.y1 - ccy0))
             .collect();
-        wavelet::idwt(&mut tile_buf, tile_w, &res_dims, numres);
-
-        tile_bufs.push(tile_buf);
+        if reversible {
+            wavelet::idwt(&mut tile_buf, tile_w, &res_dims, numres);
+            tile_bufs.push(tile_buf);
+            tile_bufs_f.push(None);
+        } else {
+            let buf_f = tile_buf_f.as_mut().unwrap();
+            wavelet::idwt_real(buf_f, tile_w, &res_dims, numres);
+            tile_bufs.push(vec![0; tile_buf.len()]);
+            tile_bufs_f.push(tile_buf_f.take());
+        }
     }
 
-    // MCT (inverse RCT) across the first three components when signalled
-    // and equally sized (OpenJPEG applies it unconditionally for 3 comps;
-    // we guard subsampled mismatches).
+    // MCT inverse across the first three components when signalled and
+    // equally sized (OpenJPEG applies it unconditionally for 3 comps; we
+    // guard subsampled mismatches). Reversible path: inverse RCT; lossy
+    // path: inverse ICT.
     if cs.tccps[0].mct && ncomp >= 3 {
         let (w0, h0) = ((tcx1 - tcx0) as usize, (tcy1 - tcy0) as usize);
         let same = tile_bufs[0].len() == tile_bufs[1].len()
             && tile_bufs[1].len() == tile_bufs[2].len()
             && tile_bufs[0].len() == w0 * h0;
-        if same {
+        if same && cs.tccps[0].qntsty == 0 {
             for i in 0..tile_bufs[0].len() {
                 let yv = tile_bufs[0][i];
                 let u = tile_bufs[1][i];
@@ -329,6 +363,25 @@ fn decode_tile(
                 tile_bufs[1][i] = g;
                 tile_bufs[2][i] = b;
             }
+        } else if same
+            && cs.tccps[0].qntsty != 0
+            && tile_bufs_f[0].is_some()
+            && tile_bufs_f[1].is_some()
+            && tile_bufs_f[2].is_some()
+        {
+            // Inverse ICT (ISO 15444-1 §8.3.2 / OpenJPEG mct.c):
+            // R = Y + 1.402·V, G = Y − 0.344136·U − 0.714136·V, B = Y + 1.772·U
+            for i in 0..tile_bufs_f[0].as_ref().unwrap().len() {
+                let yv = tile_bufs_f[0].as_ref().unwrap()[i];
+                let u = tile_bufs_f[1].as_ref().unwrap()[i];
+                let v = tile_bufs_f[2].as_ref().unwrap()[i];
+                let g = yv - (0.344136f32 * u) - (0.714136f32 * v);
+                let r = yv + (1.402f32 * v);
+                let b = yv + (1.772f32 * u);
+                tile_bufs_f[0].as_mut().unwrap()[i] = r;
+                tile_bufs_f[1].as_mut().unwrap()[i] = g;
+                tile_bufs_f[2].as_mut().unwrap()[i] = b;
+            }
         } else {
             log::warn!("JPX: MCT signalled with mismatched component sizes; skipping");
         }
@@ -336,8 +389,7 @@ fn decode_tile(
 
     // level shift + clamp, write into the global planes
     for (ci, comp) in cs.comps.iter().enumerate() {
-        let tccp = &cs.tccps[ci];
-        let _ = tccp;
+        let reversible = cs.tccps[ci].qntsty == 0;
         let ccx0 = ceildivpow2(tcx0, comp.xr.trailing_zeros());
         let ccy0 = ceildivpow2(tcy0, comp.yr.trailing_zeros());
         let ccx1 = ceildivpow2(tcx1, comp.xr.trailing_zeros());
@@ -353,8 +405,12 @@ fn decode_tile(
         let tile_w = (tcx1 - tcx0) as usize;
         for j in 0..th_ {
             for i in 0..tw_ {
-                let v = tile_bufs[ci][j * tile_w + i];
-                let v = (v + adjust).clamp(min, max);
+                let v = if reversible {
+                    (tile_bufs[ci][j * tile_w + i] + adjust).clamp(min, max)
+                } else {
+                    let f = tile_bufs_f[ci].as_ref().unwrap()[j * tile_w + i];
+                    ((f + adjust as f32).round() as i32).clamp(min, max)
+                };
                 let gx = (ccx0 - comp_x0[ci]) as usize + i;
                 let gy = (ccy0 - comp_y0[ci]) as usize + j;
                 let gw = out[ci].w as usize;

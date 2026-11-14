@@ -57,13 +57,18 @@ pub struct Tccp {
     pub cbw_exp: u32,
     pub cbh_exp: u32,
     pub cblk_sty: u8,
-    /// Quantization style from Sqcd low 5 bits (0 = reversible / none).
+    /// Quantization style from Sqcd low 5 bits (0 = reversible / none,
+    /// 1 = scalar derived, 2 = scalar expounded).
     pub qntsty: u8,
     /// Number of guard bits (Sqcd >> 5).
     pub numgbits: u8,
     /// Step-size exponent per subband (`expn`); index = res0:0, res r band b:
     /// `3 * (r - 1) + b + 1`.
     pub expn: Vec<u8>,
+    /// Step-size mantissa per subband (11 bits, styles 1/2 only; 0 for
+    /// reversible). Irreversible step size is
+    /// `2^(expn - numgbits) * (1 + mant / 2048)`.
+    pub mant: Vec<u16>,
 }
 
 impl Default for Tccp {
@@ -79,6 +84,7 @@ impl Default for Tccp {
             qntsty: 0,
             numgbits: 2,
             expn: Vec::new(),
+            mant: Vec::new(),
         }
     }
 }
@@ -199,11 +205,9 @@ fn parse_cod(
     let cblk_sty = d[p + 3];
     let transform = d[p + 4];
     p += 5;
-    if transform != 1 {
-        return err(
-            base + p,
-            format!("9-7 (irreversible) transform not supported; transform={transform}"),
-        );
+    // SPcod transform: 0 = 9-7 irreversible (lossy), 1 = 5-3 reversible.
+    if transform > 1 {
+        return err(base + p, format!("unknown wavelet transform {transform}"));
     }
     if scod & 0x01 != 0 {
         // precinct sizes defined — reject (wavelet-lite: single precinct)
@@ -278,9 +282,10 @@ fn parse_qcd(
         None => 3 * cs.tccps[0].num_decomps as usize + 1,
     };
     let mut expn = Vec::new();
+    let mut mant = Vec::new();
     match qntsty {
         0 => {
-            // none (reversible): 1 byte per band, expn = byte >> 3
+            // none (reversible): 1 byte per band, expn = byte >> 3, mant = 0
             let want = n_bands;
             if p + want > off + len {
                 return err(base + p, "QCD SPqcd list truncated (no-quantization)");
@@ -288,6 +293,7 @@ fn parse_qcd(
             for i in 0..want {
                 expn.push(d[p + i] >> 3);
             }
+            mant.resize(want, 0);
             p += want;
         }
         1 => {
@@ -297,7 +303,9 @@ fn parse_qcd(
             }
             let v = u16be(d, p);
             let e = (v >> 11) as u8;
+            let m = v & 0x7ff;
             expn.resize(n_bands, e);
+            mant.resize(n_bands, m);
             p += 2;
         }
         2 => {
@@ -307,18 +315,13 @@ fn parse_qcd(
                 return err(base + p, "QCD SPqcd list truncated (expounded)");
             }
             for i in 0..want {
-                expn.push((u16be(d, p + 2 * i) >> 11) as u8);
+                let v = u16be(d, p + 2 * i);
+                expn.push((v >> 11) as u8);
+                mant.push(v & 0x7ff);
             }
             p += 2 * want;
         }
         other => return err(base + p, format!("unknown quantization style {other}")),
-    }
-    // reversible codestream requires no-quantization style
-    if qntsty != 0 {
-        return err(
-            base + p,
-            "quantized (9-7 style) codestream not supported by wavelet-lite decoder",
-        );
     }
     let targets: &mut [Tccp] = match compno {
         Some(c) => &mut cs.tccps[c..c + 1],
@@ -328,6 +331,7 @@ fn parse_qcd(
         t.qntsty = qntsty;
         t.numgbits = numgbits;
         t.expn = expn.clone();
+        t.mant = mant.clone();
     }
     Ok(p - off)
 }
@@ -587,15 +591,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_97_transform() {
+    fn accepts_97_transform() {
         let mut d = minimal_codestream();
         // SPcod transform byte: SOC(2)+SIZ seg+COD seg → locate last byte
         // of COD payload (transform). COD marker found by scanning.
         let pos = d.windows(2).position(|w| w == COD.to_be_bytes()).unwrap();
         let lcod = u16be(&d, pos + 2) as usize;
         d[pos + 2 + lcod - 1] = 0; // transform = 0 (9-7)
-        let e = parse(&d).unwrap_err();
-        assert!(format!("{e}").contains("9-7"));
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].num_decomps, 0);
     }
 
     #[test]
@@ -607,10 +611,42 @@ mod tests {
     }
 
     #[test]
-    fn rejects_quantized_qcd() {
+    fn accepts_scalar_expounded_qcd() {
         let mut d = minimal_codestream();
         let pos = d.windows(2).position(|w| w == QCD.to_be_bytes()).unwrap();
         d[pos + 4] = 0x42; // Sqcd: guard 2, style 2 (expounded)
+                           // grow segment for the 2-byte SPqcd (Lqcd 4 → 5)
+        d[pos + 3] = 5;
+        d.insert(pos + 6, 0x00);
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].qntsty, 2);
+        assert_eq!(cs.tccps[0].numgbits, 2);
+        assert_eq!(cs.tccps[0].expn, vec![8]);
+        // SPqcd bytes: expn 8, mantissa 0
+        assert_eq!(cs.tccps[0].mant, vec![0]);
+    }
+
+    #[test]
+    fn accepts_scalar_derived_qcd() {
+        let mut d = minimal_codestream();
+        let pos = d.windows(2).position(|w| w == QCD.to_be_bytes()).unwrap();
+        d[pos + 4] = 0x41; // Sqcd: guard 2, style 1 (derived)
+                           // SPqcd: expn 8, mantissa 0x200 → (8<<11)|0x200 = 0x4200
+        d[pos + 3] = 5; // Lqcd 4 → 5
+        d[pos + 5] = 0x42;
+        d.insert(pos + 6, 0x00);
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].qntsty, 1);
+        assert_eq!(cs.tccps[0].numgbits, 2);
+        assert_eq!(cs.tccps[0].expn, vec![8]);
+        assert_eq!(cs.tccps[0].mant, vec![0x200]);
+    }
+
+    #[test]
+    fn rejects_unknown_quantization_style() {
+        let mut d = minimal_codestream();
+        let pos = d.windows(2).position(|w| w == QCD.to_be_bytes()).unwrap();
+        d[pos + 4] = 0x45; // style 5 — undefined
         assert!(parse(&d).is_err());
     }
 
