@@ -5,6 +5,7 @@
 //! (ISO 32000-1 §8, §9)
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDocument, PdfObject};
@@ -711,6 +712,14 @@ impl ContentInterpreter {
         // Resolve ToUnicode CMap and font type for this font resource name.
         let (cmap, is_composite, font_widths) =
             resolve_font_info(&self.text.font_name, doc, resources);
+        // Bundled Adobe predefined CMap for Type0 fonts whose /Encoding
+        // names one (e.g. /Adobe-GB1) but does not embed it. ToUnicode (if
+        // present) stays authoritative for the extracted text.
+        let predefined = if is_composite && cmap.is_none() {
+            resolve_predefined_cmap(&self.text.font_name, doc, resources)
+        } else {
+            None
+        };
 
         // Type 3 fonts carry their glyphs as charproc content streams, not
         // embedded font programs — they take an entirely different drawing
@@ -739,6 +748,9 @@ impl ContentInterpreter {
 
         let text: String = if let Some(ref cm) = cmap {
             decode_bytes_with_cmap(bytes, cm, is_composite)
+        } else if let Some(ref pcm) = predefined {
+            // Predefined CMap: codespace-aware decode into Unicode.
+            pcm.decode_text(bytes)
         } else if is_composite {
             // No CMap but composite font: read 2-byte pairs as Unicode code points.
             bytes
@@ -759,8 +771,13 @@ impl ContentInterpreter {
 
         // Compute total rendered width before emitting the span so hit-testing
         // and text extraction get accurate bounding boxes.
-        let total_width =
-            compute_text_width(bytes, is_composite, &font_widths, self.text.font_size);
+        let total_width = compute_text_width(
+            bytes,
+            is_composite,
+            predefined.as_deref(),
+            &font_widths,
+            self.text.font_size,
+        );
         let painted_as_type3 = type3_advances.is_some();
 
         // Advance text position using actual glyph widths, capturing pixel-space
@@ -777,12 +794,34 @@ impl ContentInterpreter {
         } else if is_composite {
             let mut pending_advance: f64 = 0.0;
             let mut pending_advance_y: f64 = 0.0;
-            for chunk in bytes.chunks(2) {
-                let cid = if chunk.len() == 2 {
-                    ((chunk[0] as u32) << 8) | (chunk[1] as u32)
-                } else {
-                    chunk[0] as u32
-                };
+            // Character codes: predefined CMaps decode per their code space
+            // (1 or 2 bytes); everything else reads raw 2-byte pairs.
+            let codes: Vec<u32> = if let Some(pcm) = predefined.as_ref() {
+                let mut codes = Vec::new();
+                let mut i = 0;
+                while i < bytes.len() {
+                    let len = pcm.code_length(bytes[i]) as usize;
+                    if len == 0 || i + len > bytes.len() {
+                        break;
+                    }
+                    codes.push(crate::fonts::cmap::bytes_to_u32(&bytes[i..i + len]));
+                    i += len;
+                }
+                codes
+            } else {
+                bytes
+                    .chunks(2)
+                    .map(|chunk| {
+                        if chunk.len() == 2 {
+                            ((chunk[0] as u32) << 8) | (chunk[1] as u32)
+                        } else {
+                            chunk[0] as u32
+                        }
+                    })
+                    .collect()
+            };
+            for code in codes {
+                let cid = predefined.as_ref().map_or(code, |pcm| pcm.cid(code));
                 let w = font_widths
                     .as_ref()
                     .map(|fw| fw.get_cid_width(cid))
@@ -804,6 +843,11 @@ impl ContentInterpreter {
                     cm.lookup(cid)
                         .map(|s| s.chars().count())
                         .unwrap_or_else(|| char::from_u32(cid).map(|_| 1).unwrap_or(0))
+                } else if let Some(pcm) = predefined.as_ref() {
+                    // Predefined CMap: the code (not the CID) keys Unicode.
+                    pcm.unicode_of_code(code)
+                        .map(|s| s.chars().count())
+                        .unwrap_or(0)
                 } else {
                     char::from_u32(cid).map(|_| 1).unwrap_or(0)
                 };
@@ -1433,18 +1477,41 @@ fn color_from_operands_or_pattern(operands: &[PdfObject]) -> Color {
 fn compute_text_width(
     bytes: &[u8],
     is_composite: bool,
+    predefined: Option<&crate::fonts::predefined::PredefinedCMap>,
     font_widths: &Option<crate::fonts::types::FontWidths>,
     font_size: f64,
 ) -> f64 {
     if is_composite {
-        bytes
-            .chunks(2)
-            .map(|chunk| {
-                let cid = if chunk.len() == 2 {
-                    ((chunk[0] as u32) << 8) | (chunk[1] as u32)
-                } else {
-                    chunk[0] as u32
-                };
+        // Predefined CMaps decode codes per their code space (1 or 2 bytes)
+        // and map them to CIDs; other composite fonts read raw 2-byte pairs.
+        let codes: Vec<u32> = if let Some(pcm) = predefined {
+            let mut codes = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                let len = pcm.code_length(bytes[i]) as usize;
+                if len == 0 || i + len > bytes.len() {
+                    break;
+                }
+                codes.push(crate::fonts::cmap::bytes_to_u32(&bytes[i..i + len]));
+                i += len;
+            }
+            codes
+        } else {
+            bytes
+                .chunks(2)
+                .map(|chunk| {
+                    if chunk.len() == 2 {
+                        ((chunk[0] as u32) << 8) | (chunk[1] as u32)
+                    } else {
+                        chunk[0] as u32
+                    }
+                })
+                .collect()
+        };
+        codes
+            .into_iter()
+            .map(|code| {
+                let cid = predefined.map_or(code, |pcm| pcm.cid(code));
                 let w = font_widths
                     .as_ref()
                     .map(|fw| fw.get_cid_width(cid))
@@ -1488,6 +1555,64 @@ pub(crate) fn resolve_font_dict(
         Ok(PdfObject::Dictionary(d)) => Some(d.clone()),
         _ => None,
     }
+}
+
+/// Resolve a Type0 font's `/Encoding` to a bundled Adobe predefined CMap
+/// (`fonts::predefined`). Handles both `/Encoding /Name` and an embedded
+/// CMap stream (whose `/CMapName` names the predefined CMap it mirrors).
+/// Returns `None` for simple fonts, unresolvable dicts, or names not in the
+/// bundled collection (e.g. versioned `Adobe-GB1-4`).
+pub(crate) fn resolve_predefined_cmap(
+    font_name: &str,
+    doc: Option<&PdfDocument>,
+    resources: Option<&crate::parser::objects::PdfDict>,
+) -> Option<Arc<crate::fonts::predefined::PredefinedCMap>> {
+    let font_obj = resolve_font_dict(font_name, doc, resources)?;
+    let is_composite = font_obj
+        .get("Subtype")
+        .and_then(|o| o.as_name())
+        .map(|s| s == "Type0")
+        .unwrap_or(false);
+    if !is_composite {
+        return None;
+    }
+    match font_obj.get("Encoding")? {
+        PdfObject::Name(n) => crate::fonts::predefined::resolve(n),
+        PdfObject::Reference(id, _) => {
+            // Embedded CMap stream: only its /CMapName matters — the bundled
+            // collection carries the same mapping data.
+            let data = doc?.get_stream_data(*id).ok()?;
+            let name = extract_cmap_name(&data)?;
+            crate::fonts::predefined::resolve(&name)
+        }
+        _ => None,
+    }
+}
+
+/// Pull the `/CMapName /<Name> def` entry out of an embedded CMap stream's
+/// PostScript text.
+fn extract_cmap_name(data: &[u8]) -> Option<String> {
+    let pos = data
+        .windows(b"/CMapName".len())
+        .position(|w| w == b"/CMapName")?;
+    let mut i = pos + b"/CMapName".len();
+    while i < data.len()
+        && (data[i] == b' ' || data[i] == b'\n' || data[i] == b'\r' || data[i] == b'\t')
+    {
+        i += 1;
+    }
+    if i >= data.len() || data[i] != b'/' {
+        return None;
+    }
+    i += 1;
+    let start = i;
+    while i < data.len() && data[i].is_ascii_alphanumeric() {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&data[start..i]).into_owned())
 }
 
 pub(crate) fn resolve_font_info(
@@ -2534,5 +2659,65 @@ mod tests {
         let res = font_resources();
         let s = resolve_font_style("F1", Some(&doc), Some(&res)).expect("style");
         assert!(!s.bold, "StemV 90 should not yield bold");
+    }
+
+    /// PDF with a Type0 font whose `/Encoding` names the bundled predefined
+    /// CMap `GB-EUC-H` (no embedded CMap stream, no ToUnicode).
+    #[cfg(feature = "cmaps")]
+    fn build_pdf_with_predefined_cmap_font() -> PdfDocument {
+        let header = b"%PDF-1.4\n";
+        let obj1 = b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n";
+        let obj2 = b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n";
+        let obj3 = b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> >> endobj\n";
+        let obj4 = b"4 0 obj << /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /GB-EUC-H /DescendantFonts [5 0 R] >> endobj\n";
+        let obj5 = b"5 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /SimSun /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >> endobj\n";
+
+        let offsets = [
+            header.len(),
+            header.len() + obj1.len(),
+            header.len() + obj1.len() + obj2.len(),
+            header.len() + obj1.len() + obj2.len() + obj3.len(),
+            header.len() + obj1.len() + obj2.len() + obj3.len() + obj4.len(),
+        ];
+
+        let mut data = Vec::new();
+        for chunk in [header.as_slice(), obj1, obj2, obj3, obj4, obj5] {
+            data.extend_from_slice(chunk);
+        }
+        let xref_offset = data.len();
+        let xref = format!(
+            "xref\n0 6\n0000000000 65535 f \r\n{:010} 00000 n \r\n{:010} 00000 n \r\n{:010} 00000 n \r\n{:010} 00000 n \r\n{:010} 00000 n \r\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            offsets[0], offsets[1], offsets[2], offsets[3], offsets[4], xref_offset
+        );
+        data.extend_from_slice(xref.as_bytes());
+        PdfDocument::parse(data).unwrap()
+    }
+
+    #[cfg(feature = "cmaps")]
+    #[test]
+    fn predefined_cmap_type0_decodes_text_and_cids() {
+        // GB-EUC-H: <A1A1> → CID 96, <A1A2> → CID 97; Adobe-GB1-UCS2 maps
+        // CIDs 96/97 to U+3000/U+3001 (ideographic fullstop).
+        let doc = build_pdf_with_predefined_cmap_font();
+        let mut resources = crate::parser::objects::PdfDict::new();
+        let mut fonts = crate::parser::objects::PdfDict::new();
+        fonts.insert("F1".to_string(), PdfObject::Reference(4, 0));
+        resources.insert("Font".to_string(), PdfObject::Dictionary(fonts));
+
+        // Sanity: the resolver finds the predefined CMap on the font dict.
+        let pcm = resolve_predefined_cmap("F1", Some(&doc), Some(&resources));
+        assert!(pcm.is_some(), "GB-EUC-H must resolve for the Type0 font");
+        assert_eq!(pcm.as_ref().unwrap().cid(0xA1A1), 96);
+
+        let content = b"BT /F1 12 Tf 72 700 Td <A1A1A1A2> Tj ET";
+        let mut interp = ContentInterpreter::new();
+        let mut device = TextCollector::new();
+        interp
+            .interpret_with_doc(content, &mut device, &doc, &resources)
+            .unwrap();
+
+        assert_eq!(device.spans.len(), 1);
+        assert_eq!(device.spans[0].text, "\u{3000}\u{3001}");
+        assert_eq!(device.spans[0].char_cids, vec![96, 97]);
     }
 }

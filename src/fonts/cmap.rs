@@ -13,14 +13,27 @@ pub struct CMap {
     char_map: HashMap<u32, String>,
     /// Code space ranges defining valid input byte lengths.
     code_spaces: Vec<CodeSpaceRange>,
+    /// Character code → CID mappings from `begincidchar`/`begincidrange`
+    /// sections (predefined CID CMaps). Ranges expanded for O(1) lookup.
+    cid_map: HashMap<u32, u32>,
+    /// `begincotdefrange`-style not-def ranges `(low, high, cid)` — codes in
+    /// these ranges map to the given not-def CID.
+    notdef: Vec<(u32, u32, u32)>,
+    /// CMap name referenced by a `/Name usecmap` directive (predefined CMaps
+    /// chain to a base CMap, e.g. `UniGB-UCS2-H` → `UniGB-X`).
+    usecmap: Option<String>,
+    /// `/Registry (Adobe) def` from the CIDSystemInfo dict.
+    registry: Option<String>,
+    /// `/Ordering (GB1) def` from the CIDSystemInfo dict.
+    ordering: Option<String>,
 }
 
 /// A code space range defining valid byte lengths for input codes.
 #[derive(Debug, Clone)]
-struct CodeSpaceRange {
-    low: u32,
-    high: u32,
-    num_bytes: u8,
+pub struct CodeSpaceRange {
+    pub low: u32,
+    pub high: u32,
+    pub num_bytes: u8,
 }
 
 impl CMap {
@@ -29,7 +42,86 @@ impl CMap {
         CMap {
             char_map: HashMap::new(),
             code_spaces: Vec::new(),
+            cid_map: HashMap::new(),
+            notdef: Vec::new(),
+            usecmap: None,
+            registry: None,
+            ordering: None,
         }
+    }
+
+    /// CID for a character code: explicit `cidchar`/`cidrange` entries first,
+    /// then not-def ranges, then 0 (Adobe convention: CID 0 = .notdef).
+    pub fn cid(&self, code: u32) -> u32 {
+        if let Some(c) = self.cid_map.get(&code) {
+            return *c;
+        }
+        for &(lo, hi, cid) in &self.notdef {
+            if code >= lo && code <= hi {
+                return cid;
+            }
+        }
+        0
+    }
+
+    /// CMap referenced by a `usecmap` directive, if any.
+    pub fn usecmap(&self) -> Option<&str> {
+        self.usecmap.as_deref()
+    }
+
+    /// CIDSystemInfo ordering (`GB1`, `Japan1`, …), if present.
+    pub fn ordering(&self) -> Option<&str> {
+        self.ordering.as_deref()
+    }
+
+    /// Snapshot of the code space ranges (public fields).
+    pub(crate) fn code_spaces_snapshot(&self) -> Vec<CodeSpaceRange> {
+        self.code_spaces.clone()
+    }
+
+    /// Replace the code space ranges (used when the requested CMap's own
+    /// ranges must win over inherited `usecmap` base ranges).
+    pub(crate) fn set_code_spaces(&mut self, spaces: Vec<CodeSpaceRange>) {
+        self.code_spaces = spaces;
+    }
+
+    /// Merge another CMap's entries into this one: later calls win for
+    /// char/cid/registry/ordering entries (merge base CMaps first so the
+    /// requested CMap's own entries override its `usecmap` bases).
+    pub(crate) fn extend_from(&mut self, src: &CMap) {
+        for (&code, uni) in &src.char_map {
+            self.char_map.insert(code, uni.clone());
+        }
+        for (&code, &cid) in &src.cid_map {
+            self.cid_map.insert(code, cid);
+        }
+        self.notdef.extend(src.notdef.iter().copied());
+        if self.code_spaces.is_empty() {
+            self.code_spaces = src.code_spaces.clone();
+        }
+        if self.registry.is_none() {
+            self.registry = src.registry.clone();
+        }
+        if self.ordering.is_none() {
+            self.ordering = src.ordering.clone();
+        }
+    }
+
+    /// Iterate the CID map (code → CID entries). Used by `predefined` for
+    /// `Uni*-UCS2` inversion and encoding-file chaining.
+    pub(crate) fn cid_map_entries(&self) -> impl Iterator<Item = (&u32, &u32)> {
+        self.cid_map.iter()
+    }
+
+    /// Number of entries in the CID map.
+    pub(crate) fn cid_map_len(&self) -> usize {
+        self.cid_map.len()
+    }
+
+    /// Clone the char map as a CID → Unicode table (collection `-UCS2` CMaps
+    /// map CIDs to Unicode directly through `bfchar`/`bfrange`).
+    pub(crate) fn cid_to_unicode_snapshot(&self) -> HashMap<u32, String> {
+        self.char_map.clone()
     }
 
     /// Parse a ToUnicode CMap from its stream bytes.
@@ -83,11 +175,19 @@ impl CMap {
             let cs_pos = find_keyword(bytes, pos, b"begincodespacerange");
             let bc_pos = find_keyword(bytes, pos, b"beginbfchar");
             let br_pos = find_keyword(bytes, pos, b"beginbfrange");
+            let cc_pos = find_keyword(bytes, pos, b"begincidchar");
+            let cr_pos = find_keyword(bytes, pos, b"begincidrange");
+            let nd_pos = find_keyword(bytes, pos, b"beginnotdefrange");
+            let uc_pos = find_keyword(bytes, pos, b"usecmap");
 
             let next = [
                 cs_pos.map(|p| (p, 0u8)),
                 bc_pos.map(|p| (p, 1u8)),
                 br_pos.map(|p| (p, 2u8)),
+                cc_pos.map(|p| (p, 3u8)),
+                cr_pos.map(|p| (p, 4u8)),
+                nd_pos.map(|p| (p, 5u8)),
+                uc_pos.map(|p| (p, 6u8)),
             ]
             .into_iter()
             .flatten()
@@ -106,11 +206,138 @@ impl CMap {
                     pos = idx + b"beginbfrange".len();
                     pos = self.parse_bf_ranges(bytes, pos)?;
                 }
+                Some((idx, 3)) => {
+                    pos = idx + b"begincidchar".len();
+                    pos = self.parse_cid_chars(bytes, pos)?;
+                }
+                Some((idx, 4)) => {
+                    pos = idx + b"begincidrange".len();
+                    pos = self.parse_cid_ranges(bytes, pos)?;
+                }
+                Some((idx, 5)) => {
+                    pos = idx + b"beginnotdefrange".len();
+                    pos = self.parse_notdef_ranges(bytes, pos)?;
+                }
+                Some((idx, 6)) => {
+                    pos = self.parse_usecmap(bytes, idx)?;
+                }
                 _ => break,
             }
         }
 
+        // CIDSystemInfo metadata: `/Registry (Adobe) def` / `/Ordering (GB1) def`.
+        if let Some(rpos) = find_keyword(bytes, 0, b"/Registry") {
+            self.registry = parse_paren_string(bytes, rpos + b"/Registry".len());
+        }
+        if let Some(opos) = find_keyword(bytes, 0, b"/Ordering") {
+            self.ordering = parse_paren_string(bytes, opos + b"/Ordering".len());
+        }
+
         Ok(())
+    }
+
+    /// Parse a `/Name usecmap` directive: backtrack from the `usecmap`
+    /// keyword to the preceding `/Name`.
+    fn parse_usecmap(&mut self, data: &[u8], usecmap_pos: usize) -> Result<usize, CMapError> {
+        // Walk back over whitespace to the name token.
+        let mut i = usecmap_pos;
+        while i > 0
+            && (data[i - 1] == b' '
+                || data[i - 1] == b'\n'
+                || data[i - 1] == b'\r'
+                || data[i - 1] == b'\t')
+        {
+            i -= 1;
+        }
+        // Name ends at i; find the '/' starting it.
+        let end = i;
+        while i > 0 && data[i - 1] != b'/' && data[i - 1] != b'\n' && data[i - 1] != b'\r' {
+            i -= 1;
+        }
+        if i > 0 && data[i - 1] == b'/' && end > i {
+            self.usecmap = Some(String::from_utf8_lossy(&data[i..end]).into_owned());
+        } else {
+            return Err(CMapError::UnexpectedEnd);
+        }
+        Ok(usecmap_pos + b"usecmap".len())
+    }
+
+    /// Parse `begincidchar` section: `<code> cid` pairs.
+    fn parse_cid_chars(&mut self, data: &[u8], start: usize) -> Result<usize, CMapError> {
+        let mut pos = start;
+        loop {
+            pos = skip_whitespace(data, pos);
+            if pos >= data.len() {
+                break;
+            }
+            if starts_with(data, pos, b"endcidchar") {
+                return Ok(pos + b"endcidchar".len());
+            }
+            let (src_bytes, new_pos) = parse_hex_string(data, pos)?;
+            pos = new_pos;
+            pos = skip_whitespace(data, pos);
+            let (cid, new_pos) = parse_number(data, pos)?;
+            pos = new_pos;
+            let code = bytes_to_u32(&src_bytes);
+            self.cid_map.insert(code, cid);
+        }
+        Err(CMapError::UnexpectedEnd)
+    }
+
+    /// Parse `begincidrange` section: `<lo> <hi> start` triples (start CID
+    /// increments per code, mirroring `bfrange` with a base value).
+    fn parse_cid_ranges(&mut self, data: &[u8], start: usize) -> Result<usize, CMapError> {
+        let mut pos = start;
+        loop {
+            pos = skip_whitespace(data, pos);
+            if pos >= data.len() {
+                break;
+            }
+            if starts_with(data, pos, b"endcidrange") {
+                return Ok(pos + b"endcidrange".len());
+            }
+            let (lo_bytes, new_pos) = parse_hex_string(data, pos)?;
+            pos = new_pos;
+            let (hi_bytes, new_pos) = parse_hex_string(data, pos)?;
+            pos = new_pos;
+            pos = skip_whitespace(data, pos);
+            let (start_cid, new_pos) = parse_number(data, pos)?;
+            pos = new_pos;
+            let lo = bytes_to_u32(&lo_bytes);
+            let hi = bytes_to_u32(&hi_bytes);
+            // Ranges are bounded by the codespace (max 4-byte codes); cap the
+            // expansion to avoid pathological inputs.
+            if hi >= lo && hi - lo < 0x10000 {
+                for k in 0..=(hi - lo) {
+                    self.cid_map.insert(lo + k, start_cid + k);
+                }
+            }
+        }
+        Err(CMapError::UnexpectedEnd)
+    }
+
+    /// Parse `beginnotdefrange` section: `<lo> <hi> cid` triples.
+    fn parse_notdef_ranges(&mut self, data: &[u8], start: usize) -> Result<usize, CMapError> {
+        let mut pos = start;
+        loop {
+            pos = skip_whitespace(data, pos);
+            if pos >= data.len() {
+                break;
+            }
+            if starts_with(data, pos, b"endnotdefrange") {
+                return Ok(pos + b"endnotdefrange".len());
+            }
+            let (lo_bytes, new_pos) = parse_hex_string(data, pos)?;
+            pos = new_pos;
+            let (hi_bytes, new_pos) = parse_hex_string(data, pos)?;
+            pos = new_pos;
+            pos = skip_whitespace(data, pos);
+            let (cid, new_pos) = parse_number(data, pos)?;
+            pos = new_pos;
+            self.notdef
+                .push((bytes_to_u32(&lo_bytes), bytes_to_u32(&hi_bytes), cid));
+        }
+        Err(CMapError::UnexpectedEnd)
     }
 
     /// Parse codespacerange section.
@@ -291,6 +518,61 @@ fn skip_whitespace(data: &[u8], mut pos: usize) -> usize {
 }
 
 /// Parse a hex string like `<0041>` and return raw bytes.
+/// Parse a decimal or hex number (PostScript number literals in CMap files).
+/// Returns `(value, next_pos)`.
+fn parse_number(data: &[u8], pos: usize) -> Result<(u32, usize), CMapError> {
+    let pos = skip_whitespace(data, pos);
+    let mut end = pos;
+    while end < data.len()
+        && (data[end].is_ascii_digit()
+            || data[end] == b'x'
+            || data[end] == b'#'
+            || (data[end] as char).is_ascii_hexdigit())
+    {
+        end += 1;
+    }
+    if end == pos {
+        return Err(CMapError::UnexpectedEnd);
+    }
+    let text = std::str::from_utf8(&data[pos..end]).map_err(|_| CMapError::InvalidUtf8)?;
+    // PostScript CMap files use plain decimals; accept `<digits>#[<h>]` radix
+    // form too (16#1A) for robustness.
+    let value = if let Some((radix_part, digits)) = text.split_once('#') {
+        u32::from_str_radix(digits, radix_part.parse().unwrap_or(10))
+    } else if let Some(hex) = text.strip_prefix("0x") {
+        u32::from_str_radix(hex, 16)
+    } else {
+        text.parse::<u32>()
+    };
+    value
+        .map(|v| (v, end))
+        .map_err(|_| CMapError::InvalidHexString)
+}
+
+/// Parse a PostScript literal string `(...)` starting at `pos` (just after a
+/// keyword). Returns the string contents, or `None` if no `(` follows.
+fn parse_paren_string(data: &[u8], pos: usize) -> Option<String> {
+    let pos = skip_whitespace(data, pos);
+    if pos >= data.len() || data[pos] != b'(' {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = pos + 1;
+    while i < data.len() && data[i] != b')' {
+        // Literal strings use \ escapes; handle the common ones.
+        if data[i] == b'\\' && i + 1 < data.len() {
+            i += 1;
+        }
+        out.push(data[i]);
+        i += 1;
+    }
+    if i < data.len() {
+        Some(String::from_utf8_lossy(&out).into_owned())
+    } else {
+        None
+    }
+}
+
 fn parse_hex_string(data: &[u8], pos: usize) -> Result<(Vec<u8>, usize), CMapError> {
     let pos = skip_whitespace(data, pos);
     if pos >= data.len() || data[pos] != b'<' {
@@ -340,7 +622,7 @@ fn hex_digit(b: u8) -> Option<u8> {
 }
 
 /// Convert raw bytes to a u32 (big-endian).
-fn bytes_to_u32(bytes: &[u8]) -> u32 {
+pub(crate) fn bytes_to_u32(bytes: &[u8]) -> u32 {
     let mut val: u32 = 0;
     for &b in bytes {
         val = (val << 8) | (b as u32);
@@ -612,5 +894,99 @@ endbfchar
         assert_eq!(bytes_to_u32(&[0x00, 0x41]), 0x0041);
         assert_eq!(bytes_to_u32(&[0xFF]), 0xFF);
         assert_eq!(bytes_to_u32(&[0x01, 0x00]), 0x0100);
+    }
+
+    // ------------------------------------------------------------------
+    // Predefined CID CMap operators (cidchar / cidrange / notdefrange /
+    // usecmap / CIDSystemInfo)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn test_parse_cid_char_and_range() {
+        // Mirrors MuPDF's UniGB-UCS2-H structure.
+        let cmap_data = b"/CIDInit /ProcSet findresource begin
+begincmap
+/UniGB-X usecmap
+/CIDSystemInfo 3 dict dup begin
+  /Registry (Adobe) def
+  /Ordering (GB1) def
+end def
+2 begincodespacerange
+<0000> <d7ff>
+<e000> <ffff>
+endcodespacerange
+1 begincidchar
+<3127> 734
+endcidchar
+1 begincidrange
+<30f8> <30f9> 22391
+endcidrange
+endcmap
+";
+        let cmap = CMap::parse(cmap_data).unwrap();
+        assert_eq!(cmap.cid(0x3127), 734, "cidchar entry");
+        assert_eq!(cmap.cid(0x30f8), 22391, "cidrange start");
+        assert_eq!(cmap.cid(0x30f9), 22392, "cidrange increments");
+        assert_eq!(cmap.cid(0x0000), 0, "unmapped code falls to .notdef CID 0");
+        assert_eq!(cmap.usecmap(), Some("UniGB-X"));
+        assert_eq!(cmap.ordering(), Some("GB1"));
+        assert_eq!(cmap.code_length(0x31), 2);
+        assert_eq!(cmap.code_length(0xe0), 2);
+    }
+
+    #[test]
+    fn test_parse_notdef_range() {
+        // Mirrors MuPDF's GB-EUC-H: notdefrange <00> <1f> 7716.
+        let cmap_data = b"1 begincodespacerange
+<00> <80>
+<A1A1> <FEFE>
+endcodespacerange
+1 beginnotdefrange
+<00> <1f> 7716
+endnotdefrange
+2 begincidrange
+<20> <20> 7716
+<A1A1> <A1A2> 96
+endcidrange
+";
+        let cmap = CMap::parse(cmap_data).unwrap();
+        assert_eq!(cmap.cid(0x00), 7716, "notdefrange low");
+        assert_eq!(cmap.cid(0x1f), 7716, "notdefrange high");
+        assert_eq!(cmap.cid(0x20), 7716, "cidrange wins over notdef");
+        assert_eq!(cmap.cid(0xA1A1), 96);
+        // Not in any range → CID 0.
+        assert_eq!(cmap.cid(0x99), 0);
+        // Code space: 1-byte for <00>-<80>, 2-byte for <A1A1>-<FEFE>.
+        assert_eq!(cmap.code_length(0x21), 1);
+        assert_eq!(cmap.code_length(0xA1), 2);
+    }
+
+    #[test]
+    fn test_usecmap_chain() {
+        // GBK2K-V chains to GBK2K-H which chains to GBK-X.
+        let cmap_data = b"/GBK2K-H usecmap
+begincmap
+endcmap
+";
+        let cmap = CMap::parse(cmap_data).unwrap();
+        assert_eq!(cmap.usecmap(), Some("GBK2K-H"));
+    }
+
+    #[test]
+    fn test_cidchar_missing_end_marker_errors() {
+        // Unterminated section (no endcidchar) → error, not silent acceptance.
+        let cmap_data = b"1 begincidchar
+<3127> 734
+";
+        assert!(CMap::parse(cmap_data).is_err());
+    }
+
+    #[test]
+    fn test_cid_char_bad_number_errors() {
+        let cmap_data = b"1 begincidchar
+<3127> nonnum
+endcidchar
+";
+        assert!(CMap::parse(cmap_data).is_err());
     }
 }

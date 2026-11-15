@@ -13,6 +13,10 @@ pub mod cff;
 pub mod cmap;
 pub mod encoding;
 pub mod font_cache;
+pub mod predefined;
+/// Generated blob table — only embedded when the `cmaps` feature is on.
+#[cfg(feature = "cmaps")]
+mod predefined_registry;
 pub mod standard;
 pub mod truetype;
 pub mod type1;
