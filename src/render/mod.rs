@@ -27,6 +27,7 @@ pub mod image;
 pub mod page_renderer;
 pub mod path_render;
 pub mod shading;
+pub mod shaping;
 pub mod tile;
 
 pub use canvas::PixmapBuffer;

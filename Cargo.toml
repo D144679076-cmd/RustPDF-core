@@ -34,6 +34,10 @@ x509-cert = { version = "0.2", optional = true }
 getrandom = { version = "0.2", features = ["js"], optional = true }
 tiny-skia = { version = "0.11", optional = true, default-features = false, features = ["std"] }
 fontdue = { version = "0.9", optional = true }
+# HarfBuzz shaping port for complex-script rendering (Arabic joining, Indic
+# reordering, ligatures, GPOS mark positioning). Pure Rust atop ttf-parser,
+# no unsafe, WASM-safe (R2). Gated behind `render` (R3).
+rustybuzz = { version = "0.20", optional = true }
 zune-jpeg = { version = "0.4", optional = true }
 # UAX #9 bidirectional algorithm for RTL text reordering during extraction.
 # Pure Rust, no unsafe, WASM-safe (R2).
@@ -65,7 +69,7 @@ uniffi = { version = "0.25", optional = true }
 
 [features]
 crypto = ["dep:md-5", "dep:sha2", "dep:aes", "dep:cbc", "dep:hmac", "dep:base64", "dep:getrandom"]
-render = ["dep:tiny-skia", "dep:fontdue", "dep:zune-jpeg"]
+render = ["dep:tiny-skia", "dep:fontdue", "dep:rustybuzz", "dep:zune-jpeg"]
 writer = []
 forms  = ["writer"]
 signatures = ["dep:rsa", "dep:x509-cert", "dep:sha1", "crypto", "writer"]

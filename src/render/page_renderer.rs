@@ -541,140 +541,182 @@ impl<'doc> OutputDevice for PageRenderer<'doc> {
         };
         let sk = &mut self.blit_scratch;
 
-        for (i, ch) in span.text.chars().enumerate() {
-            let cid = span.char_cids.get(i).copied();
-
-            // Tier-1: embedded font.
-            // `glyph` borrows from `gc`; the borrow ends when `glyph` goes out of
-            // scope at the end of this if-block, before the Tier-2 block below.
-            let mut glyph_advance: Option<f32> = None;
-            if let Some(ttf) = embedded_bytes_ref {
-                let glyph_opt = if let Some(gid) = cid.map(|c| c as u16) {
-                    // CID fonts: CID == GID for Identity-H; bypass cmap lookup.
-                    gc.rasterize_by_gid(&span.font_name, ttf, gid, raster_px)
-                } else {
-                    gc.rasterize(&span.font_name, ttf, ch, raster_px)
-                };
-                if let Some(glyph) = glyph_opt {
-                    // Synthetic bold: thicken the cached mask (owned copy) before blit.
-                    let bold_holder;
-                    let glyph: &super::glyph_cache::GlyphBitmap = if embolden_radius > 0 {
-                        bold_holder = embolden_glyph(glyph, embolden_radius);
-                        &bold_holder
-                    } else {
-                        glyph
-                    };
-                    if glyph.width > 0 && glyph.height > 0 {
-                        if has_rotation {
-                            blit_glyph_rotated(
-                                glyph, pen_x, pen_y, cos_t, sin_t, ss, r, g, b, a, cv,
-                            );
-                        } else if has_shear {
-                            blit_glyph_sheared(glyph, pen_x, pen_y, skew, ss, r, g, b, a, cv);
-                        } else {
-                            let gx = (pen_x + glyph.bearing_x) as i32;
-                            // bearing_y is positive distance from baseline to top of glyph.
-                            let gy = (pen_y - glyph.bearing_y) as i32;
-                            blit_alpha_mask(
-                                &glyph.pixels,
-                                &GlyphBlitParams {
-                                    mask_w: glyph.width,
-                                    mask_h: glyph.height,
-                                    dst_x: gx,
-                                    dst_y: gy,
-                                    r,
-                                    g,
-                                    b,
-                                    base_alpha: a,
-                                },
-                                cv,
-                                sk,
-                            );
+        // Complex-script shaping (GSUB/GPOS via rustybuzz, `shaping.rs`):
+        // simple fonts only — Type0/CID streams already carry producer-shaped
+        // glyph IDs, and Latin-only spans keep the per-character path so
+        // their rendering is byte-for-byte unchanged.
+        let shaped_run: Option<(super::shaping::ShapedRun, &[u8], &str)> =
+            if span.char_cids.is_empty() && super::shaping::needs_shaping(&span.text) {
+                let mut picked: Option<(super::shaping::ShapedRun, &[u8], &str)> = None;
+                if let Some(ttf) = embedded_bytes_ref {
+                    if let Some(run) = super::shaping::shape(ttf, &span.text) {
+                        // A face without the script's glyphs shapes everything
+                        // to .notdef — let another tier try instead.
+                        if run.glyphs.iter().any(|g| g.gid != 0) {
+                            picked = Some((run, ttf, span.font_name.as_str()));
                         }
                     }
-                    glyph_advance = Some(glyph.advance_x / ss);
-                    // `glyph` borrow ends here; `gc` is free for Tier-2 below.
                 }
-            }
-
-            // Tier-2: bundled fallback — only when the embedded font failed to parse.
-            if glyph_advance.is_none() {
-                if let Some(ttf) = bundled_bytes.as_ref() {
-                    // Bundled fonts always use Unicode-based rasterization.
-                    let glyph_opt = gc.rasterize(&bundled_key, ttf, ch, raster_px);
-                    if let Some(glyph) = glyph_opt {
-                        let bold_holder;
-                        let glyph: &super::glyph_cache::GlyphBitmap = if embolden_radius > 0 {
-                            bold_holder = embolden_glyph(glyph, embolden_radius);
-                            &bold_holder
-                        } else {
-                            glyph
-                        };
-                        if glyph.width > 0 && glyph.height > 0 {
-                            if has_rotation {
-                                blit_glyph_rotated(
-                                    glyph, pen_x, pen_y, cos_t, sin_t, ss, r, g, b, a, cv,
-                                );
-                            } else if has_shear {
-                                blit_glyph_sheared(glyph, pen_x, pen_y, skew, ss, r, g, b, a, cv);
-                            } else {
-                                let gx = (pen_x + glyph.bearing_x) as i32;
-                                let gy = (pen_y - glyph.bearing_y) as i32;
-                                blit_alpha_mask(
-                                    &glyph.pixels,
-                                    &GlyphBlitParams {
-                                        mask_w: glyph.width,
-                                        mask_h: glyph.height,
-                                        dst_x: gx,
-                                        dst_y: gy,
-                                        r,
-                                        g,
-                                        b,
-                                        base_alpha: a,
-                                    },
-                                    cv,
-                                    sk,
-                                );
+                if picked.is_none() {
+                    if let Some(ttf) = bundled_bytes.as_ref() {
+                        if let Some(run) = super::shaping::shape(ttf, &span.text) {
+                            if run.glyphs.iter().any(|g| g.gid != 0) {
+                                picked = Some((run, ttf, bundled_key.as_str()));
                             }
                         }
-                        glyph_advance = Some(glyph.advance_x / ss);
                     }
                 }
-            }
+                picked
+            } else {
+                None
+            };
 
-            let advance_x = if let Some(adv) = glyph_advance {
-                // Prefer the PDF /W array advance (accurate per-char width from the
-                // document) over fontdue's glyph metrics, which may differ for CFF fonts.
-                if let Some(&pdf_adv) = span.char_advances.get(i) {
-                    if pdf_adv > 0.0 {
-                        pdf_adv as f32
+        if let Some((run, ttf, key)) = shaped_run {
+            // Shaped path: draw HarfBuzz output glyph-by-glyph. Glyphs are
+            // already in visual order (RTL runs are shaped with an RTL
+            // direction), so the pen simply advances rightward.
+            let scale = size_px / run.upem;
+            for (gi, sh) in run.glyphs.iter().enumerate() {
+                let first_of_cluster = gi == 0 || run.glyphs[gi - 1].cluster != sh.cluster;
+                // PDF /W advances win over shaped advances, summed per cluster
+                // so a ligature covering several characters consumes all their
+                // widths; combining marks reuse the shaped zero advance.
+                let mut advance_px = sh.x_advance * scale;
+                let mut advance_py = 0.0f32;
+                if first_of_cluster {
+                    let n = run.glyphs[gi..]
+                        .iter()
+                        .take_while(|x| x.cluster == sh.cluster)
+                        .count();
+                    let start = sh.cluster;
+                    let end = (start + n).min(span.char_advances.len());
+                    if !span.char_advances.is_empty() && start < span.char_advances.len() {
+                        let sum: f64 = span.char_advances[start..end].iter().sum();
+                        if sum > 0.0 {
+                            advance_px = sum as f32;
+                        }
+                    }
+                    let end_y = (start + n).min(span.char_advances_y.len());
+                    if !span.char_advances_y.is_empty() && start < span.char_advances_y.len() {
+                        let sum: f64 = span.char_advances_y[start..end_y].iter().sum();
+                        if sum != 0.0 {
+                            advance_py = sum as f32;
+                        }
+                    }
+                }
+                if let Some(glyph) = gc.rasterize_by_gid(key, ttf, sh.gid, raster_px) {
+                    blit_glyph_common(
+                        glyph,
+                        pen_x + sh.x_offset * scale,
+                        pen_y - sh.y_offset * scale,
+                        cos_t,
+                        sin_t,
+                        skew,
+                        ss,
+                        [r, g, b, a],
+                        has_rotation,
+                        has_shear,
+                        embolden_radius,
+                        cv,
+                        sk,
+                    );
+                }
+                pen_x += advance_px;
+                pen_y += advance_py;
+            }
+        } else {
+            for (i, ch) in span.text.chars().enumerate() {
+                let cid = span.char_cids.get(i).copied();
+
+                // Tier-1: embedded font.
+                // `glyph` borrows from `gc`; the borrow ends when `glyph` goes out of
+                // scope at the end of this if-block, before the Tier-2 block below.
+                let mut glyph_advance: Option<f32> = None;
+                if let Some(ttf) = embedded_bytes_ref {
+                    let glyph_opt = if let Some(gid) = cid.map(|c| c as u16) {
+                        // CID fonts: CID == GID for Identity-H; bypass cmap lookup.
+                        gc.rasterize_by_gid(&span.font_name, ttf, gid, raster_px)
+                    } else {
+                        gc.rasterize(&span.font_name, ttf, ch, raster_px)
+                    };
+                    if let Some(glyph) = glyph_opt {
+                        glyph_advance = Some(blit_glyph_common(
+                            glyph,
+                            pen_x,
+                            pen_y,
+                            cos_t,
+                            sin_t,
+                            skew,
+                            ss,
+                            [r, g, b, a],
+                            has_rotation,
+                            has_shear,
+                            embolden_radius,
+                            cv,
+                            sk,
+                        ));
+                    }
+                }
+
+                // Tier-2: bundled fallback — only when the embedded font failed to parse.
+                if glyph_advance.is_none() {
+                    if let Some(ttf) = bundled_bytes.as_ref() {
+                        // Bundled fonts always use Unicode-based rasterization.
+                        let glyph_opt = gc.rasterize(&bundled_key, ttf, ch, raster_px);
+                        if let Some(glyph) = glyph_opt {
+                            glyph_advance = Some(blit_glyph_common(
+                                glyph,
+                                pen_x,
+                                pen_y,
+                                cos_t,
+                                sin_t,
+                                skew,
+                                ss,
+                                [r, g, b, a],
+                                has_rotation,
+                                has_shear,
+                                embolden_radius,
+                                cv,
+                                sk,
+                            ));
+                        }
+                    }
+                }
+
+                let advance_x = if let Some(adv) = glyph_advance {
+                    // Prefer the PDF /W array advance (accurate per-char width from the
+                    // document) over fontdue's glyph metrics, which may differ for CFF fonts.
+                    if let Some(&pdf_adv) = span.char_advances.get(i) {
+                        if pdf_adv > 0.0 {
+                            pdf_adv as f32
+                        } else {
+                            adv
+                        }
                     } else {
                         adv
                     }
                 } else {
-                    adv
-                }
-            } else {
-                // Genuine font-parse failure — draw a visible placeholder so
-                // text positions remain visible even when the font is unsupported.
-                draw_text_placeholder(pen_x, pen_y, size_px, [r, g, b, a], cv);
-                // Prefer the PDF /W advance over the arbitrary size_px * 0.5 guess.
-                if i < span.char_advances.len() && span.char_advances[i] > 0.0 {
-                    span.char_advances[i] as f32
-                } else {
-                    size_px * 0.5
-                }
-            };
-            pen_x += advance_x;
-            // Advance pen vertically for rotated text (characters moving in y direction).
-            pen_y += span.char_advances_y.get(i).copied().unwrap_or(0.0) as f32;
-            // Per-char [draw-char-0] trace silenced (high frequency). Re-enable to debug:
-            //   if i == 0 {
-            //       log::debug!("[draw-char-0] ch={:?} adv_x={:.2} adv_y={:.2} \
-            //           pen_after=({:.1},{:.1})", ch, advance_x,
-            //           span.char_advances_y.first().copied().unwrap_or(0.0), pen_x, pen_y);
-            //   }
-        }
+                    // Genuine font-parse failure — draw a visible placeholder so
+                    // text positions remain visible even when the font is unsupported.
+                    draw_text_placeholder(pen_x, pen_y, size_px, [r, g, b, a], cv);
+                    // Prefer the PDF /W advance over the arbitrary size_px * 0.5 guess.
+                    if i < span.char_advances.len() && span.char_advances[i] > 0.0 {
+                        span.char_advances[i] as f32
+                    } else {
+                        size_px * 0.5
+                    }
+                };
+                pen_x += advance_x;
+                // Advance pen vertically for rotated text (characters moving in y direction).
+                pen_y += span.char_advances_y.get(i).copied().unwrap_or(0.0) as f32;
+                // Per-char [draw-char-0] trace silenced (high frequency). Re-enable to debug:
+                //   if i == 0 {
+                //       log::debug!("[draw-char-0] ch={:?} adv_x={:.2} adv_y={:.2} \
+                //           pen_after=({:.1},{:.1})", ch, advance_x,
+                //           span.char_advances_y.first().copied().unwrap_or(0.0), pen_x, pen_y);
+                //   }
+            }
+        } // end per-character (unshaped) path
 
         // Soft-mask composite: glyphs painted into `mask_temp` (when allocated
         // above) get the ExtGState /SMask applied and are then composited over
@@ -2123,7 +2165,65 @@ struct GlyphBlitParams {
 #[cfg(feature = "render")]
 const GLYPH_SUPERSAMPLE: f32 = 3.0;
 
+/// Blit one glyph mask at the pen position — shared by the per-character,
+/// CID and shaped paths so all glyph drawing stays pixel-identical.
+/// Synthetic-bold thickening happens here (owned mask copy). Returns the
+/// advance in pen pixels (supersampling folded out).
 #[cfg(feature = "render")]
+#[allow(clippy::too_many_arguments)]
+fn blit_glyph_common(
+    glyph: &super::glyph_cache::GlyphBitmap,
+    pen_x: f32,
+    pen_y: f32,
+    cos_t: f32,
+    sin_t: f32,
+    skew: f32,
+    ss: f32,
+    color: [u8; 4],
+    has_rotation: bool,
+    has_shear: bool,
+    embolden_radius: u32,
+    cv: &mut PixmapBuffer,
+    sk: &mut Vec<u8>,
+) -> f32 {
+    let [r, g, b, a] = color;
+    // Synthetic bold: thicken the cached mask (owned copy) before blit.
+    let bold_holder;
+    let glyph: &super::glyph_cache::GlyphBitmap = if embolden_radius > 0 {
+        bold_holder = embolden_glyph(glyph, embolden_radius);
+        &bold_holder
+    } else {
+        glyph
+    };
+    if glyph.width > 0 && glyph.height > 0 {
+        if has_rotation {
+            blit_glyph_rotated(glyph, pen_x, pen_y, cos_t, sin_t, ss, r, g, b, a, cv);
+        } else if has_shear {
+            blit_glyph_sheared(glyph, pen_x, pen_y, skew, ss, r, g, b, a, cv);
+        } else {
+            let gx = (pen_x + glyph.bearing_x) as i32;
+            // bearing_y is positive distance from baseline to top of glyph.
+            let gy = (pen_y - glyph.bearing_y) as i32;
+            blit_alpha_mask(
+                &glyph.pixels,
+                &GlyphBlitParams {
+                    mask_w: glyph.width,
+                    mask_h: glyph.height,
+                    dst_x: gx,
+                    dst_y: gy,
+                    r,
+                    g,
+                    b,
+                    base_alpha: a,
+                },
+                cv,
+                sk,
+            );
+        }
+    }
+    glyph.advance_x / ss
+}
+
 #[allow(clippy::too_many_arguments)]
 fn blit_glyph_rotated(
     glyph: &super::glyph_cache::GlyphBitmap,
