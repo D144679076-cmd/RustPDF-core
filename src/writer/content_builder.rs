@@ -2,7 +2,8 @@
 //!
 //! All methods return `&mut Self` so calls can be chained.
 
-use crate::writer::serializer::format_real;
+use crate::parser::objects::{PdfDict, PdfObject};
+use crate::writer::serializer::{format_real, serialize_dict};
 
 /// A single item inside a `TJ` array: either encoded text bytes or a
 /// kerning displacement in thousandths of text-space units.
@@ -21,6 +22,9 @@ pub enum TjItem {
 #[derive(Debug, Default)]
 pub struct ContentBuilder {
     buf: Vec<u8>,
+    /// Number of currently open marked-content sequences (BMC/BDC without a
+    /// matching EMC). Used to fail soft on unbalanced `EMC` emissions.
+    open_marked: usize,
 }
 
 // ── Internal helper ───────────────────────────────────────────────────────────
@@ -366,6 +370,60 @@ impl ContentBuilder {
         self.op(b"TJ")
     }
 
+    // ── Marked content (tagging) ──────────────────────────────────────────────
+
+    /// `/Tag BMC` — begin an unmarked (container) marked-content sequence.
+    ///
+    /// Used for structure elements that contain only nested elements and no
+    /// directly-owned content.
+    pub fn begin_marked_content(&mut self, tag: &str) -> &mut Self {
+        self.buf.push(b'/');
+        self.buf.extend_from_slice(tag.as_bytes());
+        self.buf.push(b' ');
+        self.op(b"BMC");
+        self.open_marked += 1;
+        self
+    }
+
+    /// `/Tag <</MCID n>> BDC` — begin a tagged content item carrying
+    /// properties (typically the `MCID` used for structure binding, §14.4.4).
+    pub fn begin_marked_content_dict(&mut self, tag: &str, properties: &PdfDict) -> &mut Self {
+        self.buf.push(b'/');
+        self.buf.extend_from_slice(tag.as_bytes());
+        self.buf.push(b' ');
+        serialize_dict(properties, &mut self.buf);
+        self.buf.push(b' ');
+        self.op(b"BDC");
+        self.open_marked += 1;
+        self
+    }
+
+    /// `/Tag <</MCID n>> BDC` with just the `MCID` property — the standard
+    /// wrapper for a content item that belongs to the structure tree.
+    pub fn begin_tagged(&mut self, tag: &str, mcid: i32) -> &mut Self {
+        let mut props = PdfDict::new();
+        props.insert("MCID".to_owned(), PdfObject::Integer(mcid as i64));
+        self.begin_marked_content_dict(tag, &props)
+    }
+
+    /// `EMC` — end the current marked-content sequence.
+    ///
+    /// Emits nothing (with a `log::warn!`) when no sequence is open, so a
+    /// builder bug can never corrupt the content stream with an orphan `EMC`.
+    pub fn end_marked_content(&mut self) -> &mut Self {
+        if self.open_marked == 0 {
+            log::warn!("end_marked_content called with no open BMC/BDC — EMC suppressed");
+            return self;
+        }
+        self.open_marked -= 1;
+        self.op(b"EMC")
+    }
+
+    /// Number of currently open marked-content sequences.
+    pub fn marked_content_depth(&self) -> usize {
+        self.open_marked
+    }
+
     // ── XObject ───────────────────────────────────────────────────────────────
 
     /// `/Name Do` — invoke named XObject (image or form).
@@ -393,6 +451,7 @@ impl ContentBuilder {
 mod tests {
     use super::*;
     use crate::content::operators::parse_content_stream;
+    use crate::parser::objects::PdfObject;
 
     fn build(f: impl Fn(&mut ContentBuilder)) -> Vec<u8> {
         let mut b = ContentBuilder::new();
@@ -531,5 +590,66 @@ mod tests {
         let ops = parse_content_stream(&out).unwrap();
         // q rg re f Q → 5 operations
         assert_eq!(ops.len(), 5);
+    }
+
+    // ── Marked content ────────────────────────────────────────────────────────
+
+    #[test]
+    fn bmc_emc_pair() {
+        let out = build(|b| {
+            b.begin_marked_content("Sect").end_marked_content();
+        });
+        let s = text(&out);
+        assert!(s.contains("/Sect BMC\n"));
+        assert!(s.contains("EMC\n"));
+    }
+
+    #[test]
+    fn tagged_bdc_contains_mcid() {
+        let out = build(|b| {
+            b.begin_tagged("P", 0).end_marked_content();
+        });
+        let s = text(&out);
+        assert!(s.contains("/P <<"), "got: {s}");
+        assert!(s.contains("/MCID 0"), "got: {s}");
+        assert!(s.contains(">> BDC\n"), "got: {s}");
+    }
+
+    #[test]
+    fn end_marked_content_without_open_is_suppressed() {
+        let mut b = ContentBuilder::new();
+        b.end_marked_content(); // must not emit EMC
+        assert_eq!(b.marked_content_depth(), 0);
+        assert!(!text(&b.build()).contains("EMC"));
+    }
+
+    #[test]
+    fn marked_content_depth_tracks_nesting() {
+        let mut b = ContentBuilder::new();
+        b.begin_marked_content("Sect");
+        assert_eq!(b.marked_content_depth(), 1);
+        b.begin_tagged("P", 0);
+        assert_eq!(b.marked_content_depth(), 2);
+        b.end_marked_content();
+        b.end_marked_content();
+        assert_eq!(b.marked_content_depth(), 0);
+    }
+
+    #[test]
+    fn tagged_content_is_parseable() {
+        let out = build(|b| {
+            b.begin_marked_content("Document")
+                .begin_tagged("P", 0)
+                .begin_text()
+                .set_font("F1", 12.0)
+                .move_text_pos(10.0, 700.0)
+                .show_text_str("Hi")
+                .end_text()
+                .end_marked_content()
+                .end_marked_content();
+        });
+        let ops = parse_content_stream(&out).unwrap();
+        // BMC BDC BT Tf Td Tj ET EMC EMC = 9 operations
+        assert_eq!(ops.len(), 9);
     }
 }

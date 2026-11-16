@@ -497,7 +497,11 @@ fn ascii_fallback(name: &str) -> String {
 /// File-name in `/UF` is a text string: PDFDocEncoding bytes when ASCII
 /// (nearly all ASCII = valid UTF-8, and 1.x readers read /UF as a file name
 /// string), UTF-16BE + BOM otherwise.
-fn unicode_text_string(name: &str) -> Vec<u8> {
+///
+/// Also used by the tagged writer for `/Alt`, `/ActualText`, `/T`, `/Lang`
+/// and other text-string entries (§14.7.2): ASCII stays PDFDocEncoding,
+/// everything else becomes UTF-16BE with the BOM.
+pub(crate) fn unicode_text_string(name: &str) -> Vec<u8> {
     if name.is_ascii() {
         name.as_bytes().to_vec()
     } else {

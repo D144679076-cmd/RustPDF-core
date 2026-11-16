@@ -71,6 +71,8 @@ uniffi = { version = "0.25", optional = true }
 crypto = ["dep:md-5", "dep:sha2", "dep:aes", "dep:cbc", "dep:hmac", "dep:base64", "dep:getrandom"]
 render = ["dep:tiny-skia", "dep:fontdue", "dep:rustybuzz", "dep:zune-jpeg", "cmaps"]
 writer = []
+# Tagged PDF writer + PDF/UA generation (ISO 14289). Depends on `writer`.
+ua = ["writer"]
 forms  = ["writer"]
 signatures = ["dep:rsa", "dep:x509-cert", "dep:sha1", "crypto", "writer"]
 js-actions = ["dep:rquickjs"]
@@ -134,3 +136,7 @@ x509-cert = "0.2"
 name = "render_bench"
 harness = false
 required-features = ["render"]
+
+[[example]]
+name = "generate_tagged_fixtures"
+required-features = ["ua"]

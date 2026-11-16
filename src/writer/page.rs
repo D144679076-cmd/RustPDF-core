@@ -21,6 +21,9 @@ pub struct PageBuilder {
     xobjects: Vec<(String, u32)>,
     /// Uncompressed content stream bytes (in order).
     content_streams: Vec<Vec<u8>>,
+    /// `/StructParents` value for tagged content (PDF/UA). When set, the page
+    /// also gets `/Tabs /Structure` (§14.7.2).
+    struct_parents: Option<i32>,
 }
 
 impl PageBuilder {
@@ -72,6 +75,16 @@ impl PageBuilder {
     /// as an array in `/Contents`.
     pub fn add_content(&mut self, bytes: Vec<u8>) -> &mut Self {
         self.content_streams.push(bytes);
+        self
+    }
+
+    /// Mark this page as containing tagged content.
+    ///
+    /// Writes `/StructParents index` and `/Tabs /Structure`. The value should
+    /// be the page's index in the document (the structure tree's ParentTree
+    /// uses it as the key for this page's MCID array, §14.7.4.4).
+    pub fn set_struct_parents(&mut self, index: i32) -> &mut Self {
+        self.struct_parents = Some(index);
         self
     }
 
@@ -139,6 +152,12 @@ impl PageBuilder {
         // Rotate (optional)
         if let Some(rot) = self.rotate {
             page.insert("Rotate".to_owned(), PdfObject::Integer(rot as i64));
+        }
+
+        // Tagged-content entries (PDF/UA)
+        if let Some(sp) = self.struct_parents {
+            page.insert("StructParents".to_owned(), PdfObject::Integer(sp as i64));
+            page.insert("Tabs".to_owned(), PdfObject::Name("Structure".to_owned()));
         }
 
         // Resources
@@ -260,6 +279,41 @@ mod tests {
             } else {
                 panic!("expected array for MediaBox");
             }
+        } else {
+            panic!("expected dict");
+        }
+    }
+
+    #[test]
+    fn struct_parents_adds_tabs_and_index() {
+        let mut writer = PdfWriter::new();
+        let parent_id = writer.add_object(PdfObject::Null);
+        let mut builder = PageBuilder::new(595.0, 842.0);
+        builder.set_struct_parents(0);
+        let page_id = builder.build(parent_id, &mut writer).unwrap();
+        let obj = writer.get_object(page_id).unwrap();
+        if let PdfObject::Dictionary(d) = obj {
+            assert_eq!(d.get("StructParents"), Some(&PdfObject::Integer(0)));
+            assert_eq!(
+                d.get("Tabs"),
+                Some(&PdfObject::Name("Structure".to_owned()))
+            );
+        } else {
+            panic!("expected dict");
+        }
+    }
+
+    #[test]
+    fn untagged_page_has_no_struct_parents() {
+        let mut writer = PdfWriter::new();
+        let parent_id = writer.add_object(PdfObject::Null);
+        let page_id = PageBuilder::new(595.0, 842.0)
+            .build(parent_id, &mut writer)
+            .unwrap();
+        let obj = writer.get_object(page_id).unwrap();
+        if let PdfObject::Dictionary(d) = obj {
+            assert!(!d.contains_key("StructParents"));
+            assert!(!d.contains_key("Tabs"));
         } else {
             panic!("expected dict");
         }

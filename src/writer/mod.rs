@@ -14,6 +14,8 @@ pub mod optimizer;
 pub mod page;
 pub mod serializer;
 pub mod streams;
+#[cfg(feature = "ua")]
+pub mod tagged;
 pub mod xref;
 
 pub use content_builder::{ContentBuilder, TjItem};

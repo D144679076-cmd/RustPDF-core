@@ -7,10 +7,12 @@
 
 pub mod icc;
 pub mod pdfa;
+pub mod ua;
 pub mod xmp;
 
 pub use pdfa::PdfAViolation;
 pub use pdfa::{validate_pdfa_1b, validate_pdfa_2b, validate_pdfa_3b};
+pub use ua::{validate_pdfua_1, validate_pdfua_2, PdfUaViolation};
 
 #[cfg(feature = "writer")]
 pub use pdfa::{convert_to_pdfa_1b, convert_to_pdfa_2b, convert_to_pdfa_3b};
