@@ -540,6 +540,40 @@ fn verify_cms_signed_data(
     // check of the token's own CMS signature (TSA cert embedded in the token).
     let mut timestamp = None;
     let mut timestamp_trusted = None;
+
+    // PAdES B-T content timestamp (signed attribute): its messageImprint must
+    // equal the document digest — this binds the TSA time to *this* content.
+    if let Some(ct) = parsed.signer.content_timestamp {
+        match super::tsp::tst_imprint_digest(ct) {
+            Ok(imprint) if imprint == embedded_hash.as_slice() => {
+                match super::revocation::verify_timestamp_token(ct) {
+                    Ok(Some((gen_time, verified))) => {
+                        timestamp = Some(gen_time);
+                        timestamp_trusted = Some(verified);
+                    }
+                    _ => {
+                        log::debug!(
+                            "content timestamp present but not cryptographically checkable"
+                        );
+                        timestamp_trusted = Some(false);
+                    }
+                }
+            }
+            Ok(_) => {
+                log::warn!(
+                    "content timestamp imprint does not match document digest — token not trusted"
+                );
+                timestamp_trusted = Some(false);
+            }
+            Err(e) => {
+                log::debug!("content timestamp walk failed: {e}");
+                timestamp_trusted = Some(false);
+            }
+        }
+    }
+
+    // Signature timestamp (unsigned attribute) takes precedence when present —
+    // it covers the signature value itself, not just the content.
     if let Some(token) = parsed.signer.timestamp_token {
         match super::revocation::verify_timestamp_token(token) {
             Ok(Some((gen_time, verified))) => {

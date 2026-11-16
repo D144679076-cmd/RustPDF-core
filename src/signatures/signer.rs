@@ -10,8 +10,10 @@
 //! 5. Hash the signed ranges with SHA-256.
 //! 6. Build the CMS `SignedData`; hex-encode it into the `/Contents` slot.
 
+use super::tsp::HttpTransport;
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfObject};
+use std::sync::Arc;
 
 /// Bytes reserved in `/Contents` for the DER-encoded CMS signature.
 ///
@@ -30,7 +32,10 @@ const BYTERANGE_PLACEHOLDER_LEN: usize = BYTERANGE_PLACEHOLDER.len(); // 53
 // ── Public types ──────────────────────────────────────────────────────────────
 
 /// Options controlling signature field placement and metadata.
-#[derive(Debug, Clone, Default)]
+///
+/// `Debug` is implemented manually (below) — `Arc<dyn HttpTransport>` carries
+/// no `Debug` bound.
+#[derive(Clone, Default)]
 pub struct SignatureOptions {
     /// Visible signature field rectangle `[x1, y1, x2, y2]` in PDF user space.
     pub rect: [f64; 4],
@@ -56,6 +61,34 @@ pub struct SignatureOptions {
     pub ltv_crls: Vec<Vec<u8>>,
     /// OCSP response DERs embedded into `/DSS /OCSPs` when `ltv` is set.
     pub ltv_ocsps: Vec<Vec<u8>>,
+    /// TSA endpoint URL for sign-time timestamping (PAdES B-T). When set,
+    /// signing fetches an RFC 3161 **content timestamp** over the document
+    /// digest and embeds it as the `id-aa-contentTimeStamp` signed attribute
+    /// (PAdES §6.3.1) before signing — one signing pass. Requires `transport`.
+    pub tsa_url: Option<String>,
+    /// HTTP transport implementation (injected — the core never opens
+    /// sockets). Required when `tsa_url` is set; on WASM hosts this wraps the
+    /// browser `fetch` API.
+    pub transport: Option<Arc<dyn HttpTransport>>,
+}
+
+/// Custom [`Debug`] — `Arc<dyn HttpTransport>` has no `Debug`, so skip it.
+impl std::fmt::Debug for SignatureOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureOptions")
+            .field("rect", &self.rect)
+            .field("page_index", &self.page_index)
+            .field("field_name", &self.field_name)
+            .field("reason", &self.reason)
+            .field("location", &self.location)
+            .field("contact_info", &self.contact_info)
+            .field("ltv", &self.ltv)
+            .field("ltv_crls_len", &self.ltv_crls.len())
+            .field("ltv_ocsps_len", &self.ltv_ocsps.len())
+            .field("tsa_url", &self.tsa_url)
+            .field("transport", &self.transport.as_ref().map(|_| "<injected>"))
+            .finish()
+    }
 }
 
 // ── Public signing API ────────────────────────────────────────────────────────
@@ -107,7 +140,28 @@ pub fn sign_document(
     let hash: [u8; 32] = hasher.finalize().into();
 
     // Step 6: Build CMS SignedData (no signing time — WASM has no system clock).
-    let cms_der = super::cms::build_cms_signed_data(&hash, private_key_der, cert_der, None)?;
+    // Optional PAdES B-T: fetch an RFC 3161 content timestamp over the
+    // document digest first, then embed it as a signed attribute.
+    let content_timestamp = match (&options.tsa_url, &options.transport) {
+        (Some(url), Some(transport)) => {
+            Some(super::tsp::request_content_timestamp(&hash, url, transport.as_ref())?.token)
+        }
+        (None, None) => None,
+        _ => {
+            return Err(PdfError::write_error(
+                "tsa_url and transport must be set together (or both omitted)",
+            ))
+        }
+    };
+    let cms_der = super::cms::build_cms_signed_data_with_content_ts(
+        &hash,
+        private_key_der,
+        cert_der,
+        None,
+        &[],
+        None,
+        content_timestamp.as_deref(),
+    )?;
     if cms_der.len() > RESERVED_SIG_SIZE {
         return Err(PdfError::write_error(format!(
             "CMS signature ({} B) exceeds reserved space ({} B)",

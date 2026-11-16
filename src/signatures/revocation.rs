@@ -626,10 +626,12 @@ pub fn verify_timestamp_token(token_der: &[u8]) -> Result<Option<(String, bool)>
         match tag {
             0xa0 => collect_token_certs(val, &mut cert_pool)?,
             0x31 => {
+                // signerInfos SET value = [SignerInfo TLV, …]. `si_body` after
+                // the first parse IS the first SignerInfo's *content* — do not
+                // re-parse (the old double-parse ate the version INTEGER and
+                // mis-walked everything after it).
                 if let Ok((0x30, si_body, _)) = der_parse(val) {
-                    if let Ok((_, si_val, _)) = der_parse(si_body) {
-                        signer_info_val = Some(si_val);
-                    }
+                    signer_info_val = Some(si_body);
                 }
             }
             _ => {}

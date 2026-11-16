@@ -27,10 +27,15 @@ pub(crate) mod cms_parse;
 pub mod dss;
 pub mod revocation;
 pub mod signer;
+pub mod tsp;
 pub mod verifier;
 
 pub use chain::{validate_chain, ChainOutcome};
 pub use dss::{parse_dss, DocumentSecurityStore, DssItem, DssPayload, VriEntry, VriInfo};
 pub use revocation::{parse_ocsp_response, RevocationStatus, SingleOcspResponse};
 pub use signer::{sign_document, SignatureOptions};
+pub use tsp::{
+    build_timestamp_request, parse_timestamp_response, request_content_timestamp, HttpTransport,
+    TimestampResponse,
+};
 pub use verifier::{verify_signatures, SignatureVerification};

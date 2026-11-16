@@ -1446,6 +1446,8 @@ impl WasmEditor {
             ltv: false,
             ltv_crls: Vec::new(),
             ltv_ocsps: Vec::new(),
+            tsa_url: None,
+            transport: None,
         };
         let signed = crate::signatures::sign_document(
             &self.original_bytes,

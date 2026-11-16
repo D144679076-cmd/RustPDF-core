@@ -34,6 +34,11 @@ pub(crate) const OID_SHA1: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
 pub(crate) const OID_AA_TIMESTAMP_TOKEN: &[u8] = &[
     0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x0e,
 ];
+/// id-aa-contentTimeStamp signedAttr OID: 1.2.840.113549.1.9.16.2.9 (RFC 3161;
+/// PAdES §6.3.1 content timestamp — lifts a signature to B-T level)
+pub(crate) const OID_AA_CONTENT_TIMESTAMP: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x09,
+];
 /// id-ct-TSTInfo content-type OID: 1.2.840.113549.1.9.16.1.4 (RFC 3161)
 pub(crate) const OID_CT_TST_INFO: &[u8] = &[
     0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x04,
@@ -233,6 +238,11 @@ pub(crate) fn der_parse_len(data: &[u8]) -> Result<(usize, usize)> {
 /// - `signing_time` — Optional Unix timestamp; pass `None` on WASM (no clock).
 ///
 /// Returns a DER-encoded CMS `ContentInfo` wrapping `SignedData`.
+///
+/// Kept as the documented builder surface for callers embedding a timestamp
+/// token manually (see `.doc/signatures-2026-06-12.md`); `sign_document` uses
+/// the content-timestamp-aware variant below.
+#[allow(dead_code)]
 pub fn build_cms_signed_data(
     content_hash: &[u8; 32],
     private_key_der: &[u8],
@@ -261,6 +271,7 @@ pub fn build_cms_signed_data(
 ///   the token — `signatureValue` stays byte-identical.
 ///
 /// All other parameters as in [`build_cms_signed_data`].
+#[allow(dead_code)]
 pub fn build_cms_signed_data_with_chain(
     content_hash: &[u8; 32],
     private_key_der: &[u8],
@@ -268,6 +279,36 @@ pub fn build_cms_signed_data_with_chain(
     signing_time: Option<u64>,
     chain_certs: &[Vec<u8>],
     timestamp_token: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    build_cms_signed_data_with_content_ts(
+        content_hash,
+        private_key_der,
+        cert_der,
+        signing_time,
+        chain_certs,
+        timestamp_token,
+        None,
+    )
+}
+
+/// Build a detached CMS `SignedData` with chain certificates, an optional
+/// `id-aa-timeStampToken` *unsigned* attribute, and an optional RFC 3161
+/// **content timestamp** embedded as the `id-aa-contentTimeStamp` *signed*
+/// attribute (PAdES §6.3.1 — B-T level).
+///
+/// - `content_timestamp` — Optional `TimeStampToken` `ContentInfo` DER whose
+///   messageImprint covers `content_hash`. Because it is a *signed*
+///   attribute, it must be obtained **before** the signer signs; the signer
+///   (see [`super::tsp::request_content_timestamp`]) fetches it over the
+///   document digest first.
+pub fn build_cms_signed_data_with_content_ts(
+    content_hash: &[u8; 32],
+    private_key_der: &[u8],
+    cert_der: &[u8],
+    signing_time: Option<u64>,
+    chain_certs: &[Vec<u8>],
+    timestamp_token: Option<&[u8]>,
+    content_timestamp: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     // 1. Parse the PKCS#8 RSA private key.
     use rsa::pkcs8::DecodePrivateKey;
@@ -318,6 +359,15 @@ pub fn build_cms_signed_data_with_chain(
         attrs.extend(time_attr);
     }
     attrs.extend(md_attr);
+    if let Some(ts_token) = content_timestamp {
+        // id-aa-contentTimeStamp: SET OF TimeStampToken (ContentInfo).
+        let ts_attr = {
+            let mut a = der_oid(OID_AA_CONTENT_TIMESTAMP);
+            a.extend(der_set(ts_token));
+            der_seq(&a)
+        };
+        attrs.extend(ts_attr);
+    }
 
     // 4. DER-encode as a SET for signing (RFC 5652 §5.4 — replace [0] with SET).
     let signed_attrs_set = der_set(&attrs);
@@ -401,6 +451,30 @@ pub fn build_cms_signed_data_with_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_wrappers_round_trip_parse() {
+        // Exercise the public convenience wrappers (kept as the documented
+        // builder API for callers embedding tokens manually) with the real
+        // test key/cert, and parse the result back with the structured parser.
+        use crate::signatures::cms_parse::parse_cms_signed_data;
+
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let key = std::fs::read(base.join("test_key.der")).expect("test key fixture");
+        let cert = std::fs::read(base.join("test_cert.der")).expect("test cert fixture");
+        let hash = [0x11u8; 32];
+
+        let plain = build_cms_signed_data(&hash, &key, &cert, None).expect("plain build");
+        let parsed = parse_cms_signed_data(&plain).expect("parse");
+        assert_eq!(parsed.signer.message_digest, Some(&hash[..]));
+        assert!(parsed.signer.content_timestamp.is_none());
+
+        let chained =
+            build_cms_signed_data_with_chain(&hash, &key, &cert, None, &[cert.clone()], None)
+                .expect("chain build");
+        let parsed = parse_cms_signed_data(&chained).expect("parse chain shape");
+        assert_eq!(parsed.certificates.len(), 2, "signer + chain cert");
+    }
 
     #[test]
     fn der_len_short() {

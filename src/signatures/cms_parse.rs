@@ -8,8 +8,8 @@
 //! `id-aa-timeStampToken` unsigned attribute (RFC 3161).
 
 use super::cms::{
-    der_parse, der_parse_len, OID_AA_TIMESTAMP_TOKEN, OID_CT_TST_INFO, OID_MESSAGE_DIGEST,
-    OID_SIGNED_DATA,
+    der_parse, der_parse_len, OID_AA_CONTENT_TIMESTAMP, OID_AA_TIMESTAMP_TOKEN, OID_CT_TST_INFO,
+    OID_MESSAGE_DIGEST, OID_SIGNED_DATA,
 };
 use crate::error::{PdfError, Result};
 
@@ -32,6 +32,9 @@ pub(crate) struct ParsedSignerInfo<'a> {
     /// RFC 3161 `TimeStampToken` ContentInfo DER from the unsigned attrs, if
     /// an `id-aa-timeStampToken` attribute is present.
     pub timestamp_token: Option<&'a [u8]>,
+    /// RFC 3161 **content** timestamp token from the *signed* attrs, if an
+    /// `id-aa-contentTimeStamp` attribute is present (PAdES §6.3.1, B-T).
+    pub content_timestamp: Option<&'a [u8]>,
 }
 
 /// A parsed CMS `ContentInfo` wrapping a detached `SignedData`.
@@ -251,11 +254,16 @@ fn parse_signer_info(si_val: &[u8]) -> Result<ParsedSignerInfo<'_>> {
     if matches!(cur.first(), Some(&0xa1)) {
         let (_, val, _) =
             der_parse(cur).map_err(|e| PdfError::write_error(format!("unsignedAttrs: {e}")))?;
-        timestamp_token = find_timestamp_token(val)?;
+        timestamp_token = find_attr_token(val, OID_AA_TIMESTAMP_TOKEN)?;
     }
 
     let message_digest = match signed_attrs {
         Some(attrs) => find_message_digest_value(attrs)?,
+        None => None,
+    };
+    // Content timestamp lives in the *signed* attrs ([0] IMPLICIT body).
+    let content_timestamp = match signed_attrs {
+        Some(attrs) => find_attr_token(attrs, OID_AA_CONTENT_TIMESTAMP)?,
         None => None,
     };
 
@@ -266,17 +274,18 @@ fn parse_signer_info(si_val: &[u8]) -> Result<ParsedSignerInfo<'_>> {
         signed_attrs,
         message_digest,
         timestamp_token,
+        content_timestamp,
     })
 }
 
-/// Scan an unsignedAttrs SET body for the `id-aa-timeStampToken` attribute;
-/// return the TimeStampToken ContentInfo DER (the element inside the attr's
-/// SET OF value).
-fn find_timestamp_token(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
+/// Scan an attrs SET body (signedAttrs `[0]` or unsignedAttrs `[1]` value) for
+/// an attribute of the given OID; return the single element inside the
+/// attribute's `SET OF` value as a complete TLV (here: a CMS ContentInfo).
+fn find_attr_token<'a>(attrs_body: &'a [u8], attr_oid: &[u8]) -> Result<Option<&'a [u8]>> {
     let mut cur = attrs_body;
     while !cur.is_empty() {
         let (tag, attr_val, rest) =
-            der_parse(cur).map_err(|e| PdfError::write_error(format!("unsignedAttrs: {e}")))?;
+            der_parse(cur).map_err(|e| PdfError::write_error(format!("attrs parse: {e}")))?;
         cur = rest;
         if tag != 0x30 {
             continue;
@@ -284,7 +293,7 @@ fn find_timestamp_token(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
         // Attribute ::= SEQUENCE { attrType OID, attrValues SET }
         let (oid_tag, oid_val, attr_rest) =
             der_parse(attr_val).map_err(|e| PdfError::write_error(format!("attr OID: {e}")))?;
-        if oid_tag != 0x06 || !oid_value_eq(oid_val, OID_AA_TIMESTAMP_TOKEN) {
+        if oid_tag != 0x06 || !oid_value_eq(oid_val, attr_oid) {
             continue;
         }
         let (set_tag, set_val, _) =
@@ -292,8 +301,8 @@ fn find_timestamp_token(attrs_body: &[u8]) -> Result<Option<&[u8]>> {
         if set_tag != 0x31 {
             continue;
         }
-        // The value is one TimeStampToken (ContentInfo TLV) per RFC 3161.
-        // Return the complete TLV: tag byte + parsed length prefix + value.
+        // The value is one token (ContentInfo TLV) per RFC 3161. Return the
+        // complete TLV: tag byte + parsed length prefix + value.
         if set_val.is_empty() {
             continue;
         }

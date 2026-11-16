@@ -28,6 +28,8 @@ mod tests {
             ltv: false,
             ltv_crls: Vec::new(),
             ltv_ocsps: Vec::new(),
+            tsa_url: None,
+            transport: None,
         }
     }
 
@@ -130,6 +132,8 @@ mod tests {
             ltv: true,
             ltv_crls: Vec::new(),
             ltv_ocsps: Vec::new(),
+            tsa_url: None,
+            transport: None,
         }
     }
 
@@ -615,5 +619,232 @@ mod tests {
         let verified = pdf_core::signatures::revocation::verify_ocsp_signature(&basic, &pool)
             .expect("verify runs");
         assert!(!verified, "tampered OCSP must not verify");
+    }
+
+    // ── Sign-time TSA (Phase A: PAdES B-T content timestamp) ────────────────
+
+    const TSP_OID_TST_INFO: &[u8] = &[
+        0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x04,
+    ];
+    const TSP_OID_SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+    const TSP_OID_CT_ATTR: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
+    const TSP_OID_MD_ATTR: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
+
+    /// Build a *cryptographically valid* RFC 3161 TimeStampToken signed by the
+    /// test key with the test cert embedded as the TSA cert — so
+    /// `revocation::verify_timestamp_token` reports `verified == true`.
+    fn build_timestamp_token(digest: &[u8], nonce: u64) -> Vec<u8> {
+        let key = test_rsa_key();
+        let cert_der = fixture("test_cert.der");
+        let cert = x509_cert::certificate::Certificate::from_der(&cert_der).expect("cert");
+        use x509_cert::der::Encode as _;
+        let issuer_der = cert.tbs_certificate.issuer.to_der().expect("issuer");
+
+        // TSTInfo ::= SEQ { version, policy, messageImprint, serialNumber,
+        //                    genTime, nonce }
+        let tst = {
+            let imprint = {
+                let mut c = sha256_alg_id();
+                c.extend(der_octet(digest));
+                der_seq(&c)
+            };
+            let mut c = der_int_u32(1);
+            c.extend(der_oid(b"policy-oid"));
+            c.extend(imprint);
+            c.extend(der_int_u32(7));
+            c.extend(der_tlv(0x18, b"20261115120000Z")); // GeneralizedTime
+            c.extend(der_int_pos(&nonce.to_be_bytes()));
+            der_seq(&c)
+        };
+
+        // signedAttrs: contentType (id-ct-TSTInfo) + messageDigest over TSTInfo.
+        use sha2::{Digest, Sha256};
+        let attrs = {
+            let mut a = {
+                let mut x = der_oid(TSP_OID_CT_ATTR);
+                x.extend(der_set(&der_oid(TSP_OID_TST_INFO)));
+                der_seq(&x)
+            };
+            a.extend({
+                let mut x = der_oid(TSP_OID_MD_ATTR);
+                x.extend(der_set(&der_octet(&Sha256::digest(&tst))));
+                der_seq(&x)
+            });
+            a
+        };
+
+        // Sign the attrs SET (RFC 5652 §5.4 re-wrap).
+        use rsa::pkcs1v15::SigningKey;
+        use rsa::signature::{SignatureEncoding, Signer};
+        let sig = SigningKey::<Sha256>::new(key)
+            .sign(&der_set(&attrs))
+            .to_bytes()
+            .to_vec();
+
+        // SignerInfo: version, issuerAndSerial, digestAlg, [0] attrs, sigAlg,
+        // signature.
+        let signer_info = {
+            let sid = {
+                let mut c = issuer_der;
+                c.extend(der_int_pos(cert.tbs_certificate.serial_number.as_bytes()));
+                der_seq(&c)
+            };
+            let mut c = der_int_u32(1);
+            c.extend(sid);
+            c.extend(sha256_alg_id());
+            c.extend(der_tlv(0xa0, &attrs));
+            c.extend(rsa_sha256_alg_id());
+            c.extend(der_octet(&sig));
+            der_seq(&c)
+        };
+
+        // SignedData with *attached* eContent (unlike the detached PDF CMS).
+        let signed_data = {
+            let mut c = der_int_u32(1);
+            c.extend(der_set(&sha256_alg_id()));
+            let eci = {
+                let mut x = der_oid(TSP_OID_TST_INFO);
+                x.extend(der_tlv(0xa0, &der_octet(&tst)));
+                der_seq(&x)
+            };
+            c.extend(eci);
+            c.extend(der_tlv(0xa0, &der_set(&cert_der))); // [0] certificates
+            c.extend(der_set(&signer_info));
+            der_seq(&c)
+        };
+        let mut ci = der_oid(TSP_OID_SIGNED_DATA);
+        ci.extend(der_tlv(0xa0, &signed_data));
+        der_seq(&ci)
+    }
+
+    /// Mock TSA: parses the TimeStampReq, echoes imprint + nonce into a real
+    /// token signed by the test key.
+    struct MockTsa {
+        digest_override: Option<Vec<u8>>,
+    }
+
+    fn tag(b: &[u8]) -> u8 {
+        b[0]
+    }
+
+    impl pdf_core::signatures::HttpTransport for MockTsa {
+        fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+            // TimeStampReq ::= SEQ { INT version, SEQ imprint { algId, OCTET },
+            //                        INT nonce, BOOL certReq }
+            let tlv = |b: &[u8]| -> (Vec<u8>, usize) {
+                let tag = b[0];
+                let (len, skip) = if b[1] < 0x80 {
+                    (b[1] as usize, 1)
+                } else {
+                    let n = (b[1] & 0x7f) as usize;
+                    let mut l = 0usize;
+                    for i in 0..n {
+                        l = (l << 8) | b[2 + i] as usize;
+                    }
+                    (l, 1 + n)
+                };
+                (b[1 + skip..1 + skip + len].to_vec(), 1 + skip + len)
+            };
+            assert_eq!(tag(body), 0x30, "request is a SEQUENCE");
+            let (req_val, _) = tlv(body);
+            let (_, r) = tlv(&req_val); // version → r = 3
+            let (mi_val, r_imprint) = tlv(&req_val[r..]); // messageImprint (rel. to r)
+            let (_, r_alg) = tlv(&mi_val); // hashAlgorithm (rel. to imprint value)
+            let (digest, _) = tlv(&mi_val[r_alg..]); // hashedMessage OCTET
+            let (nonce_val, _) = tlv(&req_val[r + r_imprint..]); // nonce
+            let mut n = 0u64;
+            for &b in &nonce_val {
+                n = (n << 8) | b as u64;
+            }
+            let digest = self.digest_override.clone().unwrap_or(digest);
+            let token = build_timestamp_token(&digest, n);
+            let status = der_seq(&der_int_u32(0));
+            let mut c = status;
+            c.extend(token);
+            Ok(der_seq(&c))
+        }
+    }
+
+    #[test]
+    fn sign_with_content_timestamp_round_trip() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("test_key.der");
+        let cert_der = fixture("test_cert.der");
+
+        let mut opts = options();
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: None,
+        }));
+
+        let signed = sign_document(&pdf, &private_key_der, &cert_der, &opts)
+            .expect("sign with TSA should succeed");
+        let results = verify_signatures(&signed).expect("verify");
+        assert_eq!(results.len(), 1);
+        let v = &results[0];
+        assert!(v.signature_valid, "must verify: {:?}", v.error);
+        assert_eq!(
+            v.timestamp.as_deref(),
+            Some("20261115120000Z"),
+            "genTime must come from the content timestamp"
+        );
+        assert_eq!(
+            v.timestamp_trusted,
+            Some(true),
+            "mock TSA token is signed by the embedded test cert → verified"
+        );
+    }
+
+    #[test]
+    fn sign_tsa_imprint_mismatch_fails_closed() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("test_key.der");
+        let cert_der = fixture("test_cert.der");
+
+        let mut opts = options();
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: Some(vec![0x99u8; 32]), // wrong digest
+        }));
+
+        let err = sign_document(&pdf, &private_key_der, &cert_der, &opts)
+            .expect_err("TSA token over a different digest must fail signing");
+        assert!(
+            err.to_string().contains("messageImprint"),
+            "error must name the imprint check: {err}"
+        );
+    }
+
+    #[test]
+    fn sign_tsa_without_transport_fails() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("test_key.der");
+        let cert_der = fixture("test_cert.der");
+
+        let mut opts = options();
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.transport = None;
+        let err = sign_document(&pdf, &private_key_der, &cert_der, &opts)
+            .expect_err("tsa_url without transport must fail");
+        assert!(
+            err.to_string().contains("set together"),
+            "error must explain the pairing rule: {err}"
+        );
+    }
+
+    #[test]
+    fn sign_offline_unchanged_without_tsa_options() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("test_key.der");
+        let cert_der = fixture("test_cert.der");
+        let signed = sign_document(&pdf, &private_key_der, &cert_der, &options())
+            .expect("offline sign still works");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid);
+        assert_eq!(v.timestamp, None, "no TSA options → no timestamp");
     }
 }
