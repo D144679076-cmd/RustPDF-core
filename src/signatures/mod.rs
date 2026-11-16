@@ -27,10 +27,11 @@ pub(crate) mod cms_parse;
 pub mod dss;
 pub mod revocation;
 pub mod signer;
+pub mod trust;
 pub mod tsp;
 pub mod verifier;
 
-pub use chain::{validate_chain, ChainOutcome};
+pub use chain::{validate_chain, validate_chain_anchored, ChainOutcome, TrustLevel};
 pub use dss::{parse_dss, DocumentSecurityStore, DssItem, DssPayload, VriEntry, VriInfo};
 pub use revocation::{parse_ocsp_response, RevocationStatus, SingleOcspResponse};
 pub use signer::{sign_document, SignatureOptions};

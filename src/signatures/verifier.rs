@@ -229,6 +229,10 @@ fn now_unix() -> Option<u64> {
 }
 
 /// Chain validation over CMS certificates ∪ DSS /Certs ∪ VRI /Cert material.
+///
+/// With the `trust-roots` feature the bundled Mozilla root store is used as
+/// trust anchors (loaded once, lazily) and the outcome carries a
+/// [`super::chain::TrustLevel`]; without it, legacy anchor-free validation.
 fn chain_check(doc: &PdfDocument, cms_der: &[u8]) -> super::chain::ChainOutcome {
     let Ok(parsed) = super::cms_parse::parse_cms_signed_data(cms_der) else {
         return super::chain::ChainOutcome::default();
@@ -237,7 +241,20 @@ fn chain_check(doc: &PdfDocument, cms_der: &[u8]) -> super::chain::ChainOutcome 
     let signer_der = pool.first().cloned().unwrap_or_default();
     extend_pool_from_dss(doc, &mut pool, DssKind::Certs, cms_der);
     let pool_refs: Vec<&[u8]> = pool.iter().map(|c| c.as_slice()).collect();
-    super::chain::validate_chain(&signer_der, &pool_refs, now_unix())
+    #[cfg(feature = "trust-roots")]
+    {
+        use std::sync::OnceLock;
+        static STORE: OnceLock<super::trust::TrustStore> = OnceLock::new();
+        let store = STORE.get_or_init(|| {
+            super::trust::TrustStore::mozilla()
+                .unwrap_or_else(|_| super::trust::TrustStore::empty())
+        });
+        super::chain::validate_chain_anchored(&signer_der, &pool_refs, store, now_unix())
+    }
+    #[cfg(not(feature = "trust-roots"))]
+    {
+        super::chain::validate_chain(&signer_der, &pool_refs, now_unix())
+    }
 }
 
 /// Revocation check over CMS CRLs ∪ DSS /CRLs /OCSPs ∪ VRI /CRL /OCSP material.
