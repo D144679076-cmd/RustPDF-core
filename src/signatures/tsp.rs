@@ -30,6 +30,17 @@ pub trait HttpTransport: Send + Sync {
     /// POST `body` to `url` with the given `content_type`, return the raw
     /// response body.
     fn post(&self, url: &str, content_type: &str, body: &[u8]) -> Result<Vec<u8>>;
+
+    /// GET `url`, return the raw response body. Optional: only OCSP/CRL
+    /// fetching (AIA chasing) uses GET; transports that implement POST only
+    /// keep the default (a typed error, so GET-based fetches fail cleanly
+    /// rather than panic).
+    fn get(&self, url: &str) -> Result<Vec<u8>> {
+        let _ = url;
+        Err(PdfError::write_error(
+            "HttpTransport::get not implemented for this transport (CRL fetching unavailable)",
+        ))
+    }
 }
 
 // ── TimeStampReq (RFC 3161 §2.4.1) ───────────────────────────────────────────
@@ -364,7 +375,7 @@ pub fn request_content_timestamp(
 /// Anti-replay nonce: nanosecond clock XORed with the process id on native.
 /// On WASM (no clock, no pid) derive from hashing an address — enough to
 /// differ between requests in a single-threaded session.
-fn nonce_value() -> u64 {
+pub(crate) fn nonce_value() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::process;

@@ -25,6 +25,7 @@ pub mod chain;
 pub(crate) mod cms;
 pub(crate) mod cms_parse;
 pub mod dss;
+pub mod fetch;
 pub mod revocation;
 pub mod signer;
 pub mod trust;
@@ -33,10 +34,14 @@ pub mod verifier;
 
 pub use chain::{validate_chain, validate_chain_anchored, ChainOutcome, TrustLevel};
 pub use dss::{parse_dss, DocumentSecurityStore, DssItem, DssPayload, VriEntry, VriInfo};
+pub use fetch::{
+    aia_ca_issuers_urls, aia_ocsp_urls, build_ocsp_request, crl_distribution_urls, fetch_crl,
+    fetch_ocsp, FetchedOcsp,
+};
 pub use revocation::{parse_ocsp_response, RevocationStatus, SingleOcspResponse};
 pub use signer::{sign_document, SignatureOptions};
 pub use tsp::{
     build_timestamp_request, parse_timestamp_response, request_content_timestamp, HttpTransport,
     TimestampResponse,
 };
-pub use verifier::{verify_signatures, SignatureVerification};
+pub use verifier::{verify_signatures, verify_signatures_with_transport, SignatureVerification};

@@ -66,9 +66,17 @@ pub struct SignatureOptions {
     /// digest and embeds it as the `id-aa-contentTimeStamp` signed attribute
     /// (PAdES §6.3.1) before signing — one signing pass. Requires `transport`.
     pub tsa_url: Option<String>,
+    /// Additional certificate DERs embedded into the CMS `[0]` certificates
+    /// block (the signer's chain — intermediates/root). Enables issuer-aware
+    /// revocation checks downstream (OCSP certIDs hash the *issuer's* key,
+    /// RFC 6960 §4.1.1, which needs the issuer cert in the pool).
+    pub chain_certs: Vec<Vec<u8>>,
     /// HTTP transport implementation (injected — the core never opens
     /// sockets). Required when `tsa_url` is set; on WASM hosts this wraps the
-    /// browser `fetch` API.
+    /// browser `fetch` API. When `ltv` is set too, revocation material is
+    /// also **fetched** from AIA/CRL distribution points over this transport
+    /// (best-effort: fetch failures degrade to the caller-supplied pools,
+    /// never fail the signing).
     pub transport: Option<Arc<dyn HttpTransport>>,
 }
 
@@ -147,9 +155,12 @@ pub fn sign_document(
             Some(super::tsp::request_content_timestamp(&hash, url, transport.as_ref())?.token)
         }
         (None, None) => None,
-        _ => {
+        // Transport without tsa_url is valid: it drives LTV revocation fetch
+        // (refresh_material below). Only tsa_url without transport is an error.
+        (None, Some(_)) => None,
+        (Some(_), None) => {
             return Err(PdfError::write_error(
-                "tsa_url and transport must be set together (or both omitted)",
+                "tsa_url requires a transport (set both, or neither)",
             ))
         }
     };
@@ -158,7 +169,7 @@ pub fn sign_document(
         private_key_der,
         cert_der,
         None,
-        &[],
+        &options.chain_certs,
         None,
         content_timestamp.as_deref(),
     )?;
@@ -197,14 +208,34 @@ pub fn sign_document(
                 .collect::<Vec<_>>(),
             Err(_) => vec![cert_der.to_vec()],
         };
+
+        // Best-effort AIA/CRLDP fetch over the injected transport: signer
+        // OCSP responses + issuer CRLs land in the DSS pools. Fetch failures
+        // degrade to the caller-supplied material — signing never fails for
+        // network reasons.
+        let mut crls = options.ltv_crls.clone();
+        let mut ocsps = options.ltv_ocsps.clone();
+        if let Some(transport) = &options.transport {
+            if let Some((signer_cert, issuer_cert)) = signer_and_issuer(&chain_certs) {
+                match super::fetch::refresh_material(&signer_cert, &issuer_cert, transport.as_ref())
+                {
+                    Ok((fetched_crls, fetched_ocsps)) => {
+                        crls.extend(fetched_crls);
+                        ocsps.extend(fetched_ocsps);
+                    }
+                    Err(e) => log::warn!("LTV AIA fetch unavailable, using offline pools: {e}"),
+                }
+            }
+        }
+
         let mut editor = crate::editor::PdfEditor::open(pdf.clone())?;
         super::dss::write_dss(
             &mut editor,
             &[super::dss::VriEntry {
                 signature_hash_hex: vri_key,
                 certs: chain_certs,
-                ocsps: options.ltv_ocsps.clone(),
-                crls: options.ltv_crls.clone(),
+                ocsps,
+                crls,
             }],
             &[],
             &[],
@@ -214,6 +245,25 @@ pub fn sign_document(
     }
 
     Ok(pdf)
+}
+
+/// Locate the signer cert and its issuer cert in a cert pool (self-signed
+/// signer ⇒ issuer is the signer itself; `None` when no issuer is available).
+pub(crate) fn signer_and_issuer(
+    pool: &[Vec<u8>],
+) -> Option<(
+    x509_cert::certificate::Certificate,
+    x509_cert::certificate::Certificate,
+)> {
+    use x509_cert::der::{Decode, Encode};
+    let signer = x509_cert::certificate::Certificate::from_der(pool.first()?).ok()?;
+    let signer_issuer = signer.tbs_certificate.issuer.to_der().ok()?;
+    let issuer = pool.iter().find_map(|der| {
+        let c = x509_cert::certificate::Certificate::from_der(der).ok()?;
+        let subject = c.tbs_certificate.subject.to_der().ok()?;
+        (subject == signer_issuer).then_some(c)
+    })?;
+    Some((signer, issuer))
 }
 
 // ── Internal: build signature field in the editor ────────────────────────────

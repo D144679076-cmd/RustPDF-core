@@ -6,7 +6,7 @@
 
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
-use x509_cert::der::Decode;
+use x509_cert::der::{Decode, Encode};
 
 /// Result of verifying a single signature field.
 #[derive(Debug, Clone)]
@@ -44,6 +44,30 @@ pub struct SignatureVerification {
 /// Returns one [`SignatureVerification`] per `/Sig` field found. Returns an
 /// empty `Vec` when the document contains no AcroForm or no signature fields.
 pub fn verify_signatures(doc_bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
+    verify_signatures_impl(doc_bytes, None)
+}
+
+/// Verify all signatures, *fetching* missing revocation material over the
+/// injected `transport` (AIA chasing, Phase B).
+///
+/// Embedded material (CMS `[1]`, DSS, VRI) is consulted first — the fetched
+/// material is only used when the offline verdict is
+/// [`super::revocation::RevocationStatus::Unknown`]. Fetched responses are
+/// held to the same bar: OCSP signature verification + certID binding
+/// (fail-closed), CRL issuer match + signature verification. Without a
+/// usable issuer cert in the pool, no fetch is attempted (certID binding is
+/// impossible → stays `Unknown`).
+pub fn verify_signatures_with_transport(
+    doc_bytes: &[u8],
+    transport: &dyn super::tsp::HttpTransport,
+) -> Result<Vec<SignatureVerification>> {
+    verify_signatures_impl(doc_bytes, Some(transport))
+}
+
+fn verify_signatures_impl(
+    doc_bytes: &[u8],
+    transport: Option<&dyn super::tsp::HttpTransport>,
+) -> Result<Vec<SignatureVerification>> {
     let doc = PdfDocument::parse(doc_bytes.to_vec())?;
 
     let acroform = match get_acroform(&doc)? {
@@ -58,7 +82,7 @@ pub fn verify_signatures(doc_bytes: &[u8]) -> Result<Vec<SignatureVerification>>
 
     let mut results = Vec::new();
     for field_ref in &fields {
-        if let Some(v) = verify_field(&doc, field_ref, doc_bytes)? {
+        if let Some(v) = verify_field(&doc, field_ref, doc_bytes, transport)? {
             results.push(v);
         }
     }
@@ -93,6 +117,7 @@ fn verify_field(
     doc: &PdfDocument,
     field_ref: &PdfObject,
     doc_bytes: &[u8],
+    transport: Option<&dyn super::tsp::HttpTransport>,
 ) -> Result<Option<SignatureVerification>> {
     let field_obj = doc.resolve(field_ref)?;
     let field_dict = match field_obj.as_dict() {
@@ -186,7 +211,10 @@ fn verify_field(
             // Post-signature cryptographic checks: chain + revocation over the
             // embedded material (CMS pool ∪ DSS pools ∪ this VRI entry).
             let chain = Some(chain_check(doc, cms_der));
-            let revocation = revocation_check(doc, cms_der);
+            let revocation = match transport {
+                Some(t) => revocation_check_net(doc, cms_der, t),
+                None => revocation_check(doc, cms_der),
+            };
             Ok(Some(SignatureVerification {
                 field_name,
                 signature_valid: true,
@@ -296,21 +324,28 @@ fn revocation_check(doc: &PdfDocument, cms_der: &[u8]) -> super::revocation::Rev
     }
 
     // OCSPs: only count responses whose own signature verifies offline.
-    let Ok((sha1_name, sha1_key)) = revocation::sha1_certid_hashes(&signer) else {
+    // certID hashes must be over the *issuer's* key (RFC 6960 §4.1.1) —
+    // locate the issuer cert in the pool (self-signed ⇒ the signer itself);
+    // without it, an OCSP match is impossible (fail closed → Unknown).
+    let signer_issuer_der = match x509_cert::der::Encode::to_der(&signer.tbs_certificate.issuer) {
+        Ok(d) => d,
+        Err(_) => return status,
+    };
+    let issuer_cert = pool.iter().find_map(|der| {
+        let c = x509_cert::certificate::Certificate::from_der(der).ok()?;
+        let subject = x509_cert::der::Encode::to_der(&c.tbs_certificate.subject).ok()?;
+        (subject == signer_issuer_der).then_some(c)
+    });
+    let Some(issuer_cert) = issuer_cert else {
         return status;
     };
-    let sha256_name = match x509_cert::der::Encode::to_der(&signer.tbs_certificate.issuer) {
-        Ok(d) => sha2_digest_of(&d),
-        Err(_) => Vec::new(),
+    let Ok((sha1_name, sha1_key)) = revocation::sha1_certid_hashes(&signer, &issuer_cert) else {
+        return status;
     };
-    let sha256_key = sha2_digest_of(
-        signer
-            .tbs_certificate
-            .subject_public_key_info
-            .subject_public_key
-            .as_bytes()
-            .unwrap_or_default(),
-    );
+    let Ok((sha256_name, sha256_key)) = revocation::sha256_certid_hashes(&signer, &issuer_cert)
+    else {
+        return status;
+    };
     for ocsp in &ocsp_material {
         let Ok(Some(basic)) = revocation::extract_basic_response(ocsp) else {
             continue;
@@ -337,6 +372,74 @@ fn revocation_check(doc: &PdfDocument, cms_der: &[u8]) -> super::revocation::Rev
             RevocationStatus::Unknown => {}
         }
     }
+    status
+}
+
+/// Revocation check with network fallback: embedded material first (offline
+/// verdict reused as-is), then AIA/CRLDP fetches over the injected transport
+/// when the offline verdict is `Unknown`.
+fn revocation_check_net(
+    doc: &PdfDocument,
+    cms_der: &[u8],
+    transport: &dyn super::tsp::HttpTransport,
+) -> super::revocation::RevocationStatus {
+    use super::revocation::RevocationStatus;
+
+    let offline = revocation_check(doc, cms_der);
+    if offline != RevocationStatus::Unknown {
+        return offline; // embedded material already decided — never fetch
+    }
+
+    // Fetch fallback: needs the signer + its issuer cert from the pool
+    // (OCSP certIDs hash the issuer's key; without it, binding is impossible
+    // → stay Unknown, fail closed).
+    let Ok(parsed) = super::cms_parse::parse_cms_signed_data(cms_der) else {
+        return RevocationStatus::Unknown;
+    };
+    let pool: Vec<Vec<u8>> = parsed.certificates.iter().map(|c| c.to_vec()).collect();
+    let Some((signer, issuer)) = super::signer::signer_and_issuer(&pool) else {
+        return RevocationStatus::Unknown;
+    };
+    let pool_refs: Vec<&[u8]> = pool.iter().map(|c| c.as_slice()).collect();
+    let issuer_der = match issuer.tbs_certificate.subject.to_der() {
+        Ok(d) => d,
+        Err(_) => return RevocationStatus::Unknown,
+    };
+
+    let mut status = RevocationStatus::Unknown;
+    let nonce = super::tsp::nonce_value();
+    if let Ok(urls) = super::fetch::aia_ocsp_urls(&signer) {
+        for url in urls {
+            match super::fetch::fetch_ocsp(
+                &signer,
+                &issuer,
+                &url,
+                transport,
+                Some(nonce),
+                &pool_refs,
+            ) {
+                Ok(f) => match f.status {
+                    RevocationStatus::Revoked => return RevocationStatus::Revoked,
+                    RevocationStatus::Good => status = RevocationStatus::Good,
+                    RevocationStatus::Unknown => {}
+                },
+                Err(e) => log::debug!("OCSP fetch from {url} unavailable: {e}"),
+            }
+        }
+    }
+    if let Ok(urls) = super::fetch::crl_distribution_urls(&signer) {
+        for url in urls {
+            match super::fetch::fetch_crl(&signer, &issuer, &url, transport, now_unix()) {
+                Ok((_, s)) => match s {
+                    RevocationStatus::Revoked => return RevocationStatus::Revoked,
+                    RevocationStatus::Good => status = RevocationStatus::Good,
+                    RevocationStatus::Unknown => {}
+                },
+                Err(e) => log::debug!("CRL fetch from {url} unavailable: {e}"),
+            }
+        }
+    }
+    let _ = issuer_der; // (kept for future delegated-responder checks)
     status
 }
 
@@ -398,12 +501,6 @@ impl DssKind {
             (DssKind::Ocsps, None) => dss.ocsps.iter().collect(),
         }
     }
-}
-
-/// SHA-256 of arbitrary bytes (for the SHA-256 certID variant).
-fn sha2_digest_of(data: &[u8]) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(data).to_vec()
 }
 
 fn err_result(field_name: String, msg: &str) -> SignatureVerification {

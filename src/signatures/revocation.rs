@@ -522,31 +522,59 @@ pub fn check_ocsp_for(
     RevocationStatus::Unknown
 }
 
-/// Convenience: compute the SHA-1 certID hashes for a signer certificate.
+/// Convenience: compute the SHA-1 certID hashes for a certificate.
 ///
-/// Returns `(issuer_name_hash, issuer_key_hash)` per SHA-1 — the algorithm
-/// real-world responders use. `key_hash` is over the SPKI
-/// `subjectPublicKey` BIT STRING *contents* (unused-bits byte excluded),
-/// per RFC 6960 §4.1.1.
+/// Returns `(issuerNameHash, issuerKeyHash)` per SHA-1 — the algorithm
+/// real-world responders use. Per RFC 6960 §4.1.1 the `issuerNameHash` is
+/// the hash of the issuer's Name DER and the `issuerKeyHash` the hash of the
+/// **issuer's** SPKI `subjectPublicKey` BIT STRING *contents* (unused-bits
+/// byte excluded) — pass the certificate's actual issuer (for self-signed
+/// certs, the certificate itself).
 pub fn sha1_certid_hashes(
-    signer: &x509_cert::certificate::Certificate,
+    cert: &x509_cert::certificate::Certificate,
+    issuer: &x509_cert::certificate::Certificate,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     use sha1::{Digest, Sha1};
     use x509_cert::der::Encode;
     let name_hash = Sha1::digest(
-        signer
-            .tbs_certificate
+        cert.tbs_certificate
             .issuer
             .to_der()
             .map_err(|e| PdfError::write_error(format!("issuer Name encode: {e}")))?,
     )
     .to_vec();
-    let spki_bits = &signer
+    let spki_bits = &issuer
         .tbs_certificate
         .subject_public_key_info
         .subject_public_key;
     let key_hash = Sha1::digest(spki_bits.as_bytes().unwrap_or_default()).to_vec();
     Ok((name_hash, key_hash))
+}
+
+/// SHA-256 variant of [`sha1_certid_hashes`] — `(issuerNameHash,
+/// issuerKeyHash)` as some modern responders use.
+pub fn sha256_certid_hashes(
+    cert: &x509_cert::certificate::Certificate,
+    issuer: &x509_cert::certificate::Certificate,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    use sha2::Digest;
+    use x509_cert::der::Encode;
+    let name_hash = sha2::Sha256::digest(
+        cert.tbs_certificate
+            .issuer
+            .to_der()
+            .map_err(|e| PdfError::write_error(format!("issuer Name encode: {e}")))?,
+    )
+    .to_vec();
+    let spki_bits = &issuer
+        .tbs_certificate
+        .subject_public_key_info
+        .subject_public_key;
+    let mut key_hash = [0u8; 32];
+    key_hash.copy_from_slice(&sha2::Sha256::digest(
+        spki_bits.as_bytes().unwrap_or_default(),
+    ));
+    Ok((name_hash, key_hash.to_vec()))
 }
 
 // ── RFC 3161 timestamp token integrity ────────────────────────────────────────

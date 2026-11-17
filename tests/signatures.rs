@@ -27,6 +27,7 @@ mod tests {
             contact_info: None,
             ltv: false,
             ltv_crls: Vec::new(),
+            chain_certs: Vec::new(),
             ltv_ocsps: Vec::new(),
             tsa_url: None,
             transport: None,
@@ -132,6 +133,7 @@ mod tests {
             ltv: true,
             ltv_crls: Vec::new(),
             ltv_ocsps: Vec::new(),
+            chain_certs: Vec::new(),
             tsa_url: None,
             transport: None,
         }
@@ -396,8 +398,16 @@ mod tests {
     /// `revoked_serial` — serial listed as revoked, as exact magnitude bytes
     /// (None → empty list).
     fn build_crl(issuer_name_der: &[u8], revoked_serial: Option<&[u8]>) -> Vec<u8> {
-        let key = test_rsa_key();
+        build_crl_with_key(issuer_name_der, revoked_serial, test_rsa_key())
+    }
 
+    /// Variant of [`build_crl`] signed with an arbitrary key — e.g. the root
+    /// CA's key for a CRL the issuer cert (chain_root.der) must verify.
+    fn build_crl_with_key(
+        issuer_name_der: &[u8],
+        revoked_serial: Option<&[u8]>,
+        key: rsa::RsaPrivateKey,
+    ) -> Vec<u8> {
         let tbs = {
             let mut c = der_int_u32(1); // version v2
             c.extend(rsa_sha256_alg_id()); // signature
@@ -478,10 +488,23 @@ mod tests {
 
     /// Build a BasicOCSPResponse DER signed by the test key; status per arg.
     fn build_ocsp(cert_der: &[u8], good: bool) -> Vec<u8> {
+        build_ocsp_for(cert_der, cert_der, good, None)
+    }
+
+    /// Issuer-aware OCSP builder: certIDs hash the *issuer's* key per
+    /// RFC 6960 §4.1.1, optional RFC 8954 nonce echo in responseExtensions.
+    fn build_ocsp_for(
+        cert_der: &[u8],
+        issuer_cert_der: &[u8],
+        good: bool,
+        nonce: Option<u64>,
+    ) -> Vec<u8> {
         use pdf_core::signatures::revocation::sha1_certid_hashes;
         let key = test_rsa_key();
         let cert = x509_cert::certificate::Certificate::from_der(cert_der).expect("cert");
-        let (name_hash, key_hash) = sha1_certid_hashes(&cert).expect("certid hashes");
+        let issuer_cert =
+            x509_cert::certificate::Certificate::from_der(issuer_cert_der).expect("issuer cert");
+        let (name_hash, key_hash) = sha1_certid_hashes(&cert, &issuer_cert).expect("certid hashes");
 
         // CertID: SEQ { sha1 AlgId, OCTET name, OCTET key, INTEGER serial }
         let cert_id = {
@@ -519,6 +542,19 @@ mod tests {
             let mut c = responder_id;
             c.extend(der_tlv(0x18, b"20261112100000Z")); // producedAt
             c.extend(der_set(&single));
+            if let Some(n) = nonce {
+                // responseExtensions [1]: Extension { OID nonce,
+                // OCTET { [1] EXPLICIT INTEGER } } (RFC 8954 echo shape).
+                let nonce_ext = {
+                    let int = der_int_pos(&n.to_be_bytes());
+                    let val = der_tlv(0xa1, &int);
+                    let mut e = der_oid(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x02]);
+                    e.extend(der_octet(&val));
+                    der_seq(&e)
+                };
+                let exts = der_seq(&nonce_ext); // Extensions ::= SEQUENCE OF
+                c.extend(der_tlv(0xa1, &exts));
+            }
             der_seq(&c)
         };
 
@@ -528,7 +564,9 @@ mod tests {
         let signing = SigningKey::<sha2::Sha256>::new(key);
         let sig = signing.sign(&response_data).to_bytes().to_vec();
         let certs_block = {
-            let set = der_set(cert_der);
+            // Responder cert: the test key signs the response, so embed the
+            // cert carrying that key (not the subject cert).
+            let set = der_set(&fixture("test_cert.der"));
             der_tlv(0xa0, &set)
         };
         let mut basic_c = response_data;
@@ -555,7 +593,7 @@ mod tests {
         let pool: Vec<&[u8]> = vec![&cert_der];
         let cert = x509_cert::certificate::Certificate::from_der(&cert_der).expect("cert");
         let (sha1_name, sha1_key) =
-            pdf_core::signatures::revocation::sha1_certid_hashes(&cert).expect("hashes");
+            pdf_core::signatures::revocation::sha1_certid_hashes(&cert, &cert).expect("hashes");
 
         let basic =
             pdf_core::signatures::revocation::extract_basic_response(&build_ocsp(&cert_der, true))
@@ -830,7 +868,7 @@ mod tests {
         let err = sign_document(&pdf, &private_key_der, &cert_der, &opts)
             .expect_err("tsa_url without transport must fail");
         assert!(
-            err.to_string().contains("set together"),
+            err.to_string().contains("requires a transport"),
             "error must explain the pairing rule: {err}"
         );
     }
@@ -846,5 +884,336 @@ mod tests {
         let v = &verify_signatures(&signed).expect("verify")[0];
         assert!(v.signature_valid);
         assert_eq!(v.timestamp, None, "no TSA options → no timestamp");
+    }
+
+    // ── Phase B: AIA chasing — OCSP/CRL fetch over injected transport ────────
+
+    const OCSP_NONCE_OID_BYTES: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x02];
+
+    /// Read the INTEGER content bytes after a `02 len` header (big-endian).
+    fn read_int_tlv(b: &[u8]) -> Option<u64> {
+        if b.first() != Some(&0x02) {
+            return None;
+        }
+        let len = *b.get(1)? as usize;
+        let mag = b.get(2..2 + len)?;
+        let mut v = 0u64;
+        for &x in mag {
+            v = (v << 8) | x as u64;
+        }
+        Some(v)
+    }
+
+    /// Locate the RFC 8954 nonce INTEGER inside a DER `OCSPRequest`:
+    /// Extension { OID nonce, OCTET { [1] EXPLICIT INTEGER } }.
+    fn extract_ocsp_request_nonce(body: &[u8]) -> Option<u64> {
+        let pos = body
+            .windows(OCSP_NONCE_OID_BYTES.len())
+            .position(|w| w == OCSP_NONCE_OID_BYTES)?;
+        let mut i = pos + OCSP_NONCE_OID_BYTES.len();
+        if body.get(i) != Some(&0x04) {
+            return None; // extnValue tag
+        }
+        let len = *body.get(i + 1)? as usize;
+        let val = body.get(i + 2..i + 2 + len)?;
+        if val.first() == Some(&0xa1) {
+            let l2 = *val.get(1)? as usize;
+            read_int_tlv(&val[2..2 + l2])
+        } else {
+            read_int_tlv(val)
+        }
+    }
+
+    /// Mock AIA responder: POST → OCSP envelope (echoes the request nonce),
+    /// GET → CRL signed by the root key. Configurable for fail-closed paths.
+    struct MockAia {
+        ocsp_good: bool,
+        echo_nonce: bool,
+        wrong_nonce: bool,
+        /// Build the OCSP response for a *different* cert (certID binding test).
+        respond_for: Option<Vec<u8>>,
+        crl_revoked: bool,
+    }
+
+    impl MockAia {
+        fn good() -> Self {
+            Self {
+                ocsp_good: true,
+                echo_nonce: true,
+                wrong_nonce: false,
+                respond_for: None,
+                crl_revoked: false,
+            }
+        }
+    }
+
+    impl pdf_core::signatures::HttpTransport for MockAia {
+        fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+            let nonce = extract_ocsp_request_nonce(body);
+            let echo = if !self.echo_nonce {
+                None
+            } else if self.wrong_nonce {
+                Some(nonce.unwrap_or(0) ^ 0xdead_beef)
+            } else {
+                nonce
+            };
+            let target = self
+                .respond_for
+                .clone()
+                .unwrap_or_else(|| fixture("chain_aia_leaf.der"));
+            Ok(build_ocsp_for(
+                &target,
+                &fixture("chain_root.der"),
+                self.ocsp_good,
+                echo,
+            ))
+        }
+
+        fn get(&self, _url: &str) -> Result<Vec<u8>, pdf_core::PdfError> {
+            use rsa::pkcs8::DecodePrivateKey;
+            let root = x509_cert::certificate::Certificate::from_der(&fixture("chain_root.der"))
+                .expect("root");
+            let subject = x509_cert::der::Encode::to_der(&root.tbs_certificate.subject)
+                .expect("root subject");
+            let root_key = rsa::RsaPrivateKey::from_pkcs8_der(&fixture("chain_root_key.der"))
+                .expect("root key");
+            let leaf =
+                x509_cert::certificate::Certificate::from_der(&fixture("chain_aia_leaf.der"))
+                    .expect("leaf");
+            let revoked = if self.crl_revoked {
+                Some(leaf.tbs_certificate.serial_number.as_bytes().to_vec())
+            } else {
+                None
+            };
+            Ok(build_crl_with_key(&subject, revoked.as_deref(), root_key))
+        }
+    }
+
+    fn aia_leaf_and_root() -> (
+        x509_cert::certificate::Certificate,
+        x509_cert::certificate::Certificate,
+    ) {
+        (
+            x509_cert::certificate::Certificate::from_der(&fixture("chain_aia_leaf.der"))
+                .expect("leaf"),
+            x509_cert::certificate::Certificate::from_der(&fixture("chain_root.der"))
+                .expect("root"),
+        )
+    }
+
+    #[test]
+    fn fetch_ocsp_good_and_revoked_round_trip() {
+        let (leaf, root) = aia_leaf_and_root();
+        let mock = MockAia::good();
+        let f = pdf_core::signatures::fetch_ocsp(
+            &leaf,
+            &root,
+            "http://ocsp.example.test/ocsp",
+            &mock,
+            Some(0x0102030405060708),
+            &[],
+        )
+        .expect("OCSP fetch must succeed");
+        assert_eq!(f.status, pdf_core::signatures::RevocationStatus::Good);
+        assert!(!f.response_der.is_empty(), "envelope DER is cacheable");
+
+        let mock = MockAia {
+            ocsp_good: false,
+            ..MockAia::good()
+        };
+        let f = pdf_core::signatures::fetch_ocsp(
+            &leaf,
+            &root,
+            "http://ocsp.example.test/ocsp",
+            &mock,
+            Some(0x0102030405060708),
+            &[],
+        )
+        .expect("revoked fetch must succeed");
+        assert_eq!(f.status, pdf_core::signatures::RevocationStatus::Revoked);
+    }
+
+    #[test]
+    fn fetch_ocsp_certid_binding_fails_closed() {
+        let (leaf, root) = aia_leaf_and_root();
+        // Responder replies about a *different* certificate — must be rejected.
+        let mock = MockAia {
+            respond_for: Some(fixture("test_cert.der")),
+            ..MockAia::good()
+        };
+        let err = pdf_core::signatures::fetch_ocsp(
+            &leaf,
+            &root,
+            "http://ocsp.example.test/ocsp",
+            &mock,
+            Some(0x0102030405060708),
+            &[],
+        )
+        .expect_err("mismatched certID must fail closed");
+        assert!(
+            err.to_string().contains("does not cover"),
+            "error must name the binding failure: {err}"
+        );
+    }
+
+    #[test]
+    fn fetch_ocsp_nonce_not_echoed_fails() {
+        let (leaf, root) = aia_leaf_and_root();
+        let mock = MockAia {
+            echo_nonce: false,
+            ..MockAia::good()
+        };
+        let err = pdf_core::signatures::fetch_ocsp(
+            &leaf,
+            &root,
+            "http://ocsp.example.test/ocsp",
+            &mock,
+            Some(0x0102030405060708),
+            &[],
+        )
+        .expect_err("missing nonce echo must fail");
+        assert!(err.to_string().contains("not echoed"), "{err}");
+    }
+
+    #[test]
+    fn fetch_ocsp_nonce_mismatch_fails() {
+        let (leaf, root) = aia_leaf_and_root();
+        let mock = MockAia {
+            wrong_nonce: true,
+            ..MockAia::good()
+        };
+        let err = pdf_core::signatures::fetch_ocsp(
+            &leaf,
+            &root,
+            "http://ocsp.example.test/ocsp",
+            &mock,
+            Some(0x0102030405060708),
+            &[],
+        )
+        .expect_err("wrong nonce echo must fail");
+        assert!(err.to_string().contains("mismatch"), "{err}");
+    }
+
+    #[test]
+    fn fetch_crl_good_and_revoked_round_trip() {
+        let (leaf, root) = aia_leaf_and_root();
+        let mock = MockAia::good();
+        let (der, status) = pdf_core::signatures::fetch_crl(
+            &leaf,
+            &root,
+            "http://crl.example.test/aia_leaf.crl",
+            &mock,
+            None,
+        )
+        .expect("CRL fetch must succeed");
+        assert!(!der.is_empty());
+        assert_eq!(status, pdf_core::signatures::RevocationStatus::Good);
+
+        let mock = MockAia {
+            crl_revoked: true,
+            ..MockAia::good()
+        };
+        let (_, status) = pdf_core::signatures::fetch_crl(
+            &leaf,
+            &root,
+            "http://crl.example.test/aia_leaf.crl",
+            &mock,
+            None,
+        )
+        .expect("revoked CRL fetch must succeed");
+        assert_eq!(status, pdf_core::signatures::RevocationStatus::Revoked);
+    }
+
+    #[test]
+    fn verify_with_transport_resolves_revocation_good() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("chain_aia_leaf_key.der");
+        let cert_der = fixture("chain_aia_leaf.der");
+
+        let mut opts = options();
+        opts.chain_certs = vec![fixture("chain_root.der")];
+        let signed =
+            sign_document(&pdf, &private_key_der, &cert_der, &opts).expect("sign with chain");
+
+        // Offline: no embedded material → Unknown. With transport: fetched
+        // OCSP says Good.
+        let offline = verify_signatures(&signed).expect("offline verify");
+        assert_eq!(
+            offline[0].revocation,
+            pdf_core::signatures::RevocationStatus::Unknown
+        );
+        let mock = MockAia::good();
+        let results = pdf_core::signatures::verify_signatures_with_transport(&signed, &mock)
+            .expect("transport verify");
+        assert!(results[0].signature_valid, "{:?}", results[0].error);
+        assert_eq!(
+            results[0].revocation,
+            pdf_core::signatures::RevocationStatus::Good,
+            "fetched OCSP must resolve revocation"
+        );
+    }
+
+    #[test]
+    fn verify_with_transport_revoked_wins() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("chain_aia_leaf_key.der");
+        let cert_der = fixture("chain_aia_leaf.der");
+
+        let mut opts = options();
+        opts.chain_certs = vec![fixture("chain_root.der")];
+        let signed =
+            sign_document(&pdf, &private_key_der, &cert_der, &opts).expect("sign with chain");
+
+        let mock = MockAia {
+            crl_revoked: true,
+            ..MockAia::good()
+        };
+        let results = pdf_core::signatures::verify_signatures_with_transport(&signed, &mock)
+            .expect("transport verify");
+        assert_eq!(
+            results[0].revocation,
+            pdf_core::signatures::RevocationStatus::Revoked,
+            "revoked CRL must be a hard verdict"
+        );
+    }
+
+    #[test]
+    fn ltv_transport_sign_populates_dss_pools() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let private_key_der = fixture("chain_aia_leaf_key.der");
+        let cert_der = fixture("chain_aia_leaf.der");
+
+        let mut opts = ltv_options();
+        opts.chain_certs = vec![fixture("chain_root.der")];
+        opts.transport = Some(std::sync::Arc::new(MockAia::good()));
+        let signed = sign_document(&pdf, &private_key_der, &cert_der, &opts)
+            .expect("LTV sign with transport");
+
+        let doc = pdf_core::parser::objects::PdfDocument::parse(signed.clone())
+            .expect("parse signed doc");
+        let cat = doc
+            .resolve(doc.trailer.get("Root").expect("Root"))
+            .expect("catalog")
+            .as_dict()
+            .expect("catalog dict")
+            .clone();
+        let dss = pdf_core::signatures::parse_dss(&doc, &cat)
+            .expect("DSS parse")
+            .expect("DSS present");
+        assert_eq!(dss.ocsps.len(), 1, "fetched OCSP cached in /OCSPs");
+        assert_eq!(dss.crls.len(), 1, "fetched CRL cached in /CRLs");
+
+        // The cached material is usable offline afterwards: a plain verify
+        // now resolves revocation from the DSS pools (no transport).
+        let results = verify_signatures(&signed).expect("offline verify after LTV");
+        assert!(results[0].signature_valid, "{:?}", results[0].error);
+        assert_eq!(
+            results[0].revocation,
+            pdf_core::signatures::RevocationStatus::Good,
+            "DSS-cached fetched material must verify offline"
+        );
     }
 }
