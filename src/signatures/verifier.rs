@@ -35,6 +35,15 @@ pub struct SignatureVerification {
     /// `Catalog /DSS` pools and the signature's `/VRI` entry). Defaults to
     /// `Unknown` when no usable material exists — *not* a positive assertion.
     pub revocation: super::revocation::RevocationStatus,
+    /// Effective PAdES baseline profile level (ETSI EN 319 142-1), *derived*
+    /// from what the signature actually carries — a missing/unverifiable
+    /// timestamp or revocation material downgrades the reported level.
+    pub pades_level: super::pades::PadesLevel,
+    /// `true` when this entry is a DocTimeStamp (`/SubFilter /ETSI.RFC3161`)
+    /// rather than a signer signature: `signature_valid` = the token's
+    /// messageImprint covers the `/ByteRange` bytes, `timestamp_trusted` =
+    /// the TSA token's own CMS verifies offline.
+    pub doc_timestamp: bool,
     /// Human-readable error, present when `signature_valid` is false.
     pub error: Option<String>,
 }
@@ -84,6 +93,21 @@ fn verify_signatures_impl(
     for field_ref in &fields {
         if let Some(v) = verify_field(&doc, field_ref, doc_bytes, transport)? {
             results.push(v);
+        }
+    }
+
+    // B-LTA: an archive DocTimeStamp after a signature upgrades that
+    // signature's derived level — only from B-LT (archive timestamps do not
+    // manufacture revocation material; see pades::upgrade_with_archive_timestamp).
+    let mut last_signature: Option<usize> = None;
+    for idx in 0..results.len() {
+        if results[idx].doc_timestamp {
+            if let Some(i) = last_signature {
+                results[i].pades_level =
+                    super::pades::upgrade_with_archive_timestamp(results[i].pades_level);
+            }
+        } else {
+            last_signature = Some(idx);
         }
     }
 
@@ -182,6 +206,8 @@ fn verify_field(
             timestamp_trusted: None,
             chain: None,
             revocation: super::revocation::RevocationStatus::Unknown,
+            pades_level: super::pades::PadesLevel::Bb,
+            doc_timestamp: false,
             error: Some("/ByteRange extends beyond file".to_owned()),
         }));
     }
@@ -199,6 +225,22 @@ fn verify_field(
         .unwrap_or(0);
     let cms_der = &contents_bytes[..cms_end];
 
+    // DocTimeStamp (ETSI.RFC3161): the token *is* the signature — validate
+    // imprint over the ByteRange + token CMS offline, no signer-key CMS path.
+    let subfilter = match sig_dict.get("SubFilter") {
+        Some(PdfObject::Name(n)) => n.clone(),
+        _ => String::new(),
+    };
+    if subfilter == super::pades::SUBFILTER_ETSI_RFC3161 {
+        return verify_doc_timestamp_field(
+            field_name,
+            cms_der,
+            &doc_bytes[r1s as usize..(r1s + r1l) as usize],
+            &doc_bytes[r2s as usize..(r2s + r2l) as usize],
+            covers_whole_file,
+        );
+    }
+
     // Hash the two signed byte ranges (digest chosen from the signer's
     // `digestAlgorithm` inside `verify_cms_signed_data`).
     let outcome = verify_cms_signed_data(
@@ -215,6 +257,12 @@ fn verify_field(
                 Some(t) => revocation_check_net(doc, cms_der, t),
                 None => revocation_check(doc, cms_der),
             };
+            let has_revocation_material =
+                revocation != super::revocation::RevocationStatus::Unknown;
+            let pades_level = super::pades::detect_level(
+                timestamp_trusted == Some(true),
+                has_revocation_material,
+            );
             Ok(Some(SignatureVerification {
                 field_name,
                 signature_valid: true,
@@ -224,6 +272,8 @@ fn verify_field(
                 timestamp_trusted,
                 chain,
                 revocation,
+                pades_level,
+                doc_timestamp: false,
                 error: None,
             }))
         }
@@ -236,6 +286,8 @@ fn verify_field(
             timestamp_trusted: None,
             chain: None,
             revocation: super::revocation::RevocationStatus::Unknown,
+            pades_level: super::pades::PadesLevel::Bb,
+            doc_timestamp: false,
             error: Some(e.to_string()),
         })),
     }
@@ -513,6 +565,8 @@ fn err_result(field_name: String, msg: &str) -> SignatureVerification {
         timestamp_trusted: None,
         chain: None,
         revocation: super::revocation::RevocationStatus::Unknown,
+        pades_level: super::pades::PadesLevel::Bb,
+        doc_timestamp: false,
         error: Some(msg.to_owned()),
     }
 }
@@ -536,6 +590,74 @@ fn extract_u64(obj: &PdfObject) -> u64 {
 /// RFC 3161 timestamp `genTime` (when a token is present), and whether that
 /// token's own CMS signature verifies against its embedded TSA certificate
 /// (offline integrity; nonce binding deferred).
+fn verify_doc_timestamp_field(
+    field_name: String,
+    token_der: &[u8],
+    range1: &[u8],
+    range2: &[u8],
+    covers_whole_file: bool,
+) -> Result<Option<SignatureVerification>> {
+    use super::tsp::tst_imprint_digest;
+
+    let imprint = match tst_imprint_digest(token_der) {
+        Ok(d) => d,
+        Err(e) => {
+            return Ok(Some(err_result(
+                field_name,
+                &format!("DocTimeStamp token unparsable: {e}"),
+            )))
+        }
+    };
+
+    // The imprint's hash algorithm is inside the token; match by trying the
+    // supported digest algorithms (SHA-256 is what our builder requests).
+    use sha2::{Digest, Sha256, Sha384, Sha512};
+    let mut h256 = Sha256::new();
+    h256.update(range1);
+    h256.update(range2);
+    let mut h384 = Sha384::new();
+    h384.update(range1);
+    h384.update(range2);
+    let mut h512 = Sha512::new();
+    h512.update(range1);
+    h512.update(range2);
+    let imprint_ok = imprint == h256.finalize().to_vec()
+        || imprint == h384.finalize().to_vec()
+        || imprint == h512.finalize().to_vec();
+
+    // Offline token integrity + genTime.
+    let (timestamp, timestamp_trusted) = match super::revocation::verify_timestamp_token(token_der)
+    {
+        Ok(Some((gen_time, verified))) => (Some(gen_time), Some(verified)),
+        Ok(None) => (None, None),
+        Err(e) => {
+            return Ok(Some(err_result(
+                field_name,
+                &format!("DocTimeStamp token invalid: {e}"),
+            )))
+        }
+    };
+
+    // TSA cert common name (token's embedded cert pool, first entry).
+    let signer_name = super::cms_parse::parse_cms_signed_data(token_der)
+        .ok()
+        .and_then(|parsed| parsed.certificates.first().copied())
+        .and_then(extract_common_name);
+    Ok(Some(SignatureVerification {
+        field_name,
+        signature_valid: imprint_ok,
+        covers_whole_file,
+        signer_name,
+        timestamp,
+        timestamp_trusted,
+        chain: None,
+        revocation: super::revocation::RevocationStatus::Unknown,
+        pades_level: super::pades::PadesLevel::Bb,
+        doc_timestamp: true,
+        error: None,
+    }))
+}
+
 fn verify_cms_signed_data(
     cms_der: &[u8],
     range1: &[u8],

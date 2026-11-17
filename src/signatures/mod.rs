@@ -26,6 +26,7 @@ pub(crate) mod cms;
 pub(crate) mod cms_parse;
 pub mod dss;
 pub mod fetch;
+pub mod pades;
 pub mod revocation;
 pub mod signer;
 pub mod trust;
@@ -38,8 +39,9 @@ pub use fetch::{
     aia_ca_issuers_urls, aia_ocsp_urls, build_ocsp_request, crl_distribution_urls, fetch_crl,
     fetch_ocsp, FetchedOcsp,
 };
+pub use pades::{detect_level, upgrade_with_archive_timestamp, PadesLevel};
 pub use revocation::{parse_ocsp_response, RevocationStatus, SingleOcspResponse};
-pub use signer::{sign_document, SignatureOptions};
+pub use signer::{add_archive_timestamp, sign_document, SignatureOptions};
 pub use tsp::{
     build_timestamp_request, parse_timestamp_response, request_content_timestamp, HttpTransport,
     TimestampResponse,

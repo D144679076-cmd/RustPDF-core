@@ -31,6 +31,7 @@ mod tests {
             ltv_ocsps: Vec::new(),
             tsa_url: None,
             transport: None,
+            pades_level: pdf_core::signatures::PadesLevel::Bb,
         }
     }
 
@@ -136,6 +137,7 @@ mod tests {
             chain_certs: Vec::new(),
             tsa_url: None,
             transport: None,
+            pades_level: pdf_core::signatures::PadesLevel::Bb,
         }
     }
 
@@ -765,41 +767,52 @@ mod tests {
         b[0]
     }
 
+    /// Parse an RFC 3161 TimeStampReq → `(digest, nonce)`.
+    fn parse_timestamp_request(body: &[u8]) -> (Vec<u8>, u64) {
+        // TimeStampReq ::= SEQ { INT version, SEQ imprint { algId, OCTET },
+        //                        INT nonce, BOOL certReq }
+        let tlv = |b: &[u8]| -> (Vec<u8>, usize) {
+            let t = b[0];
+            let (len, skip) = if b[1] < 0x80 {
+                (b[1] as usize, 1)
+            } else {
+                let n = (b[1] & 0x7f) as usize;
+                let mut l = 0usize;
+                for i in 0..n {
+                    l = (l << 8) | b[2 + i] as usize;
+                }
+                (l, 1 + n)
+            };
+            (b[1 + skip..1 + skip + len].to_vec(), 1 + skip + len)
+        };
+        assert_eq!(tag(body), 0x30, "request is a SEQUENCE");
+        let (req_val, _) = tlv(body);
+        let (_, r) = tlv(&req_val); // version → r = 3
+        let (mi_val, r_imprint) = tlv(&req_val[r..]); // messageImprint (rel. to r)
+        let (_, r_alg) = tlv(&mi_val); // hashAlgorithm (rel. to imprint value)
+        let (digest, _) = tlv(&mi_val[r_alg..]); // hashedMessage OCTET
+        let (nonce_val, _) = tlv(&req_val[r + r_imprint..]); // nonce
+        let mut n = 0u64;
+        for &b in &nonce_val {
+            n = (n << 8) | b as u64;
+        }
+        (digest, n)
+    }
+
+    /// Build a real RFC 3161 response envelope (status 0 + token) over digest.
+    fn build_timestamp_response(digest: &[u8], nonce: u64) -> Vec<u8> {
+        let token = build_timestamp_token(digest, nonce);
+        let status = der_seq(&der_int_u32(0));
+        let mut c = status;
+        c.extend(token);
+        der_seq(&c)
+    }
+
     impl pdf_core::signatures::HttpTransport for MockTsa {
         fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
-            // TimeStampReq ::= SEQ { INT version, SEQ imprint { algId, OCTET },
-            //                        INT nonce, BOOL certReq }
-            let tlv = |b: &[u8]| -> (Vec<u8>, usize) {
-                let tag = b[0];
-                let (len, skip) = if b[1] < 0x80 {
-                    (b[1] as usize, 1)
-                } else {
-                    let n = (b[1] & 0x7f) as usize;
-                    let mut l = 0usize;
-                    for i in 0..n {
-                        l = (l << 8) | b[2 + i] as usize;
-                    }
-                    (l, 1 + n)
-                };
-                (b[1 + skip..1 + skip + len].to_vec(), 1 + skip + len)
-            };
-            assert_eq!(tag(body), 0x30, "request is a SEQUENCE");
-            let (req_val, _) = tlv(body);
-            let (_, r) = tlv(&req_val); // version → r = 3
-            let (mi_val, r_imprint) = tlv(&req_val[r..]); // messageImprint (rel. to r)
-            let (_, r_alg) = tlv(&mi_val); // hashAlgorithm (rel. to imprint value)
-            let (digest, _) = tlv(&mi_val[r_alg..]); // hashedMessage OCTET
-            let (nonce_val, _) = tlv(&req_val[r + r_imprint..]); // nonce
-            let mut n = 0u64;
-            for &b in &nonce_val {
-                n = (n << 8) | b as u64;
-            }
+            let (digest, n) = parse_timestamp_request(body);
             let digest = self.digest_override.clone().unwrap_or(digest);
-            let token = build_timestamp_token(&digest, n);
-            let status = der_seq(&der_int_u32(0));
-            let mut c = status;
-            c.extend(token);
-            Ok(der_seq(&c))
+            Ok(build_timestamp_response(&digest, n))
         }
     }
 
@@ -926,6 +939,8 @@ mod tests {
 
     /// Mock AIA responder: POST → OCSP envelope (echoes the request nonce),
     /// GET → CRL signed by the root key. Configurable for fail-closed paths.
+    /// Also serves RFC 3161 timestamp requests (B-LTA archive timestamps)
+    /// when `tsa_url` is set — dispatched on the POST content type.
     struct MockAia {
         ocsp_good: bool,
         echo_nonce: bool,
@@ -933,6 +948,7 @@ mod tests {
         /// Build the OCSP response for a *different* cert (certID binding test).
         respond_for: Option<Vec<u8>>,
         crl_revoked: bool,
+        tsa_digest_override: Option<Vec<u8>>,
     }
 
     impl MockAia {
@@ -943,12 +959,20 @@ mod tests {
                 wrong_nonce: false,
                 respond_for: None,
                 crl_revoked: false,
+                tsa_digest_override: None,
             }
         }
     }
 
     impl pdf_core::signatures::HttpTransport for MockAia {
-        fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+        fn post(&self, _url: &str, ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+            // TSA path (B-LTA archive timestamps share the transport).
+            if ct.contains("timestamp") {
+                let (digest, n) = parse_timestamp_request(body);
+                let digest = self.tsa_digest_override.clone().unwrap_or(digest);
+                return Ok(build_timestamp_response(&digest, n));
+            }
+
             let nonce = extract_ocsp_request_nonce(body);
             let echo = if !self.echo_nonce {
                 None
@@ -1214,6 +1238,242 @@ mod tests {
             results[0].revocation,
             pdf_core::signatures::RevocationStatus::Good,
             "DSS-cached fetched material must verify offline"
+        );
+    }
+
+    // ── Phase D: PAdES profile layer + DocTimeStamp ──────────────────────────
+
+    #[test]
+    fn pades_b_b_round_trip_reports_baseline() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &options(),
+        )
+        .expect("B-B sign");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid);
+        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bb);
+        assert!(!v.doc_timestamp);
+    }
+
+    #[test]
+    fn pades_b_t_round_trip_with_tsa() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let mut opts = options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Bt;
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: None,
+        }));
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &opts,
+        )
+        .expect("B-T sign");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid, "{:?}", v.error);
+        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bt);
+        assert_eq!(v.timestamp_trusted, Some(true));
+    }
+
+    #[test]
+    fn pades_b_t_requires_tsa_url() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let mut opts = options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Bt;
+        let err = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &opts,
+        )
+        .expect_err("B-T without TSA must fail");
+        assert!(err.to_string().contains("requires tsa_url"), "{err}");
+    }
+
+    #[test]
+    fn pades_b_lt_requires_ltv() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let mut opts = options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: None,
+        }));
+        let err = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &opts,
+        )
+        .expect_err("B-LT without ltv must fail");
+        assert!(err.to_string().contains("requires ltv"), "{err}");
+    }
+
+    #[test]
+    fn pades_b_lt_round_trip() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let mut opts = ltv_options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.chain_certs = vec![fixture("chain_root.der")];
+        opts.transport = Some(std::sync::Arc::new(MockAia::good()));
+        let signed = sign_document(
+            &pdf,
+            &fixture("chain_aia_leaf_key.der"),
+            &fixture("chain_aia_leaf.der"),
+            &opts,
+        )
+        .expect("B-LT sign");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid, "{:?}", v.error);
+        assert_eq!(v.timestamp_trusted, Some(true));
+        assert_eq!(
+            v.revocation,
+            pdf_core::signatures::RevocationStatus::Good,
+            "fetched OCSP/CRL cached in the DSS"
+        );
+        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Blt);
+        assert!(!v.doc_timestamp);
+    }
+
+    #[test]
+    fn pades_b_lta_round_trip_with_archive_timestamp() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let mut opts = ltv_options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Blta;
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.chain_certs = vec![fixture("chain_root.der")];
+        opts.transport = Some(std::sync::Arc::new(MockAia::good()));
+        let signed = sign_document(
+            &pdf,
+            &fixture("chain_aia_leaf_key.der"),
+            &fixture("chain_aia_leaf.der"),
+            &opts,
+        )
+        .expect("B-LTA sign");
+        let results = verify_signatures(&signed).expect("verify");
+        assert_eq!(results.len(), 2, "signature + archive DocTimeStamp");
+        let sig = &results[0];
+        let ts = &results[1];
+        assert!(sig.signature_valid, "{:?}", sig.error);
+        assert_eq!(
+            sig.pades_level,
+            pdf_core::signatures::PadesLevel::Blta,
+            "B-LT signature upgraded by the archive timestamp"
+        );
+        assert!(ts.doc_timestamp, "second entry is the archive DocTimeStamp");
+        assert!(
+            ts.signature_valid,
+            "imprint covers the ByteRange: {:?}",
+            ts.error
+        );
+        assert_eq!(ts.timestamp_trusted, Some(true));
+        assert!(ts.covers_whole_file, "DocTimeStamp covers the full file");
+        assert!(ts.signer_name.is_some(), "TSA cert CN surfaced");
+    }
+
+    #[test]
+    fn doc_timestamp_standalone_appends_and_verifies() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &options(),
+        )
+        .expect("B-B sign first");
+
+        let transport = MockTsa {
+            digest_override: None,
+        };
+        let archived =
+            pdf_core::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
+                .expect("archive timestamp appended");
+        // Field name auto-picked; a second call must not collide.
+        let archived2 =
+            pdf_core::signatures::add_archive_timestamp(&archived, "http://tsa.test", &transport)
+                .expect("second archive timestamp appended");
+
+        let results = verify_signatures(&archived2).expect("verify");
+        assert_eq!(results.len(), 3, "sig + 2 archive timestamps");
+        assert!(results[1].doc_timestamp && results[2].doc_timestamp);
+        assert!(results[2].signature_valid, "{:?}", results[2].error);
+        assert_eq!(
+            results[0].pades_level,
+            pdf_core::signatures::PadesLevel::Bb,
+            "archive timestamps do not upgrade below B-LT"
+        );
+    }
+
+    #[test]
+    fn doc_timestamp_imprint_mismatch_fails_closed() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &options(),
+        )
+        .expect("sign");
+        let transport = MockTsa {
+            digest_override: None,
+        };
+        let archived =
+            pdf_core::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
+                .expect("append");
+
+        // Tamper a byte covered by the DocTimeStamp's ByteRange: the token
+        // itself is untouched (its CMS still verifies) but the imprint no
+        // longer covers the ByteRange → reported invalid.
+        let mut tampered = archived.clone();
+        let at = 20; // inside the binary comment line — covered by range1,
+                     // never part of a hex string or structural token
+        tampered[at] ^= 0xff;
+        let results = verify_signatures(&tampered).expect("verify runs");
+        let ts = results
+            .iter()
+            .find(|r| r.doc_timestamp)
+            .expect("DocTimeStamp entry");
+        assert!(
+            !ts.signature_valid,
+            "imprint mismatch must fail the DocTimeStamp"
+        );
+    }
+
+    #[test]
+    fn pades_downgrade_reported_when_material_missing() {
+        // Derived levels only claim what the material proves: a B-LT-shaped
+        // signature whose revocation material is unusable reports B-T, and a
+        // B-T whose timestamp does not verify reports B-B. The doc-timestamp
+        // upgrade path is covered separately (refuses < B-LT).
+        assert_eq!(
+            pdf_core::signatures::detect_level(true, false),
+            pdf_core::signatures::PadesLevel::Bt
+        );
+        assert_eq!(
+            pdf_core::signatures::detect_level(false, true),
+            pdf_core::signatures::PadesLevel::Bb
+        );
+        assert_eq!(
+            pdf_core::signatures::upgrade_with_archive_timestamp(
+                pdf_core::signatures::PadesLevel::Bt
+            ),
+            pdf_core::signatures::PadesLevel::Bt,
+            "archive timestamp over B-T never claims B-LTA"
         );
     }
 }

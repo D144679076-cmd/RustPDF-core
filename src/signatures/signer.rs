@@ -78,6 +78,19 @@ pub struct SignatureOptions {
     /// (best-effort: fetch failures degrade to the caller-supplied pools,
     /// never fail the signing).
     pub transport: Option<Arc<dyn HttpTransport>>,
+    /// Target PAdES baseline profile (ETSI EN 319 142-1). Sequencing of the
+    /// already-shipped machinery:
+    /// - [`PadesLevel::Bb`] — baseline CMS (no extra requirements).
+    /// - [`PadesLevel::Bt`] — requires `tsa_url` + `transport`.
+    /// - [`PadesLevel::Blt`] — B-T + requires `ltv` (DSS embed after the
+    ///   timestamp, in one document).
+    /// - [`PadesLevel::Blta`] — B-LT + one archive DocTimeStamp appended
+    ///   after signing (`add_archive_timestamp` is also public for periodic
+    ///   re-timestamping by the caller).
+    /// Levels are validated, never guessed: a required input missing is a
+    /// typed error. Setting `tsa_url` with level `Bb` still produces a
+    /// timestamp (back-compat with the Phase A API).
+    pub pades_level: super::pades::PadesLevel,
 }
 
 /// Custom [`Debug`] — `Arc<dyn HttpTransport>` has no `Debug`, so skip it.
@@ -94,6 +107,7 @@ impl std::fmt::Debug for SignatureOptions {
             .field("ltv_crls_len", &self.ltv_crls.len())
             .field("ltv_ocsps_len", &self.ltv_ocsps.len())
             .field("tsa_url", &self.tsa_url)
+            .field("pades_level", &self.pades_level)
             .field("transport", &self.transport.as_ref().map(|_| "<injected>"))
             .finish()
     }
@@ -116,6 +130,25 @@ pub fn sign_document(
     options: &SignatureOptions,
 ) -> Result<Vec<u8>> {
     crate::license::require(crate::license::Tier::Enterprise, "digital_signatures")?;
+
+    // PAdES level validation (ETSI EN 319 142-1): a requested level must have
+    // its required inputs — levels are never silently downgraded at sign time.
+    use super::pades::PadesLevel;
+    let level = options.pades_level;
+    if matches!(level, PadesLevel::Bt | PadesLevel::Blt | PadesLevel::Blta)
+        && options.tsa_url.is_none()
+    {
+        return Err(PdfError::write_error(format!(
+            "pades_level {} requires tsa_url + transport",
+            level
+        )));
+    }
+    if matches!(level, PadesLevel::Blt | PadesLevel::Blta) && !options.ltv {
+        return Err(PdfError::write_error(format!(
+            "pades_level {} requires ltv (B-LT/B-LTA embed revocation material)",
+            level
+        )));
+    }
 
     // Step 1: Build the unsigned PDF with signature field placeholders.
     let mut editor = crate::editor::PdfEditor::open(doc_bytes.to_vec())?;
@@ -244,6 +277,20 @@ pub fn sign_document(
         pdf = editor.save_append(&pdf)?;
     }
 
+    // Step 9 (B-LTA): append one archive DocTimeStamp after the signature —
+    // the same call a periodic re-timestamping job would make.
+    if level == PadesLevel::Blta {
+        let tsa_url = options
+            .tsa_url
+            .as_deref()
+            .ok_or_else(|| PdfError::write_error("B-LTA requires tsa_url"))?;
+        let transport = options
+            .transport
+            .as_ref()
+            .ok_or_else(|| PdfError::write_error("B-LTA requires a transport"))?;
+        pdf = add_archive_timestamp(&pdf, tsa_url, transport.as_ref())?;
+    }
+
     Ok(pdf)
 }
 
@@ -264,6 +311,174 @@ pub(crate) fn signer_and_issuer(
         (subject == signer_issuer).then_some(c)
     })?;
     Some((signer, issuer))
+}
+
+// ── DocTimeStamp (PAdES archive timestamps, ETSI EN 319 142-1 §B.3) ───────────
+
+/// Append a **DocTimeStamp** (archive timestamp) to `doc_bytes` and return
+/// the updated PDF.
+///
+/// Adds a new signature field whose `/SubFilter` is
+/// [`super::pades::SUBFILTER_ETSI_RFC3161`] and whose `/Contents` is the raw
+/// RFC 3161 TimeStampToken over the SHA-256 digest of the `/ByteRange`
+/// content — no signer key involved; the TSA's token is the signature. The
+/// field name is picked automatically (`ArchivalTimestamp`, `-2`, `-3`, …)
+/// so repeated calls (periodic re-timestamping by a cron job) never collide.
+///
+/// PAdES B-LTA: call this after a B-LT signing, and again whenever
+/// needed to keep every timestamp chain valid.
+///
+/// Requires an `Enterprise` license.
+pub fn add_archive_timestamp(
+    doc_bytes: &[u8],
+    tsa_url: &str,
+    transport: &dyn HttpTransport,
+) -> Result<Vec<u8>> {
+    crate::license::require(crate::license::Tier::Enterprise, "digital_signatures")?;
+
+    // Step 1: Build the unsigned PDF with the DocTimeStamp field placeholders.
+    let mut editor = crate::editor::PdfEditor::open(doc_bytes.to_vec())?;
+    let field_name = unique_archive_field_name(&editor)?;
+    build_timestamp_field(&mut editor, &field_name)?;
+    let mut pdf = editor.save_append(doc_bytes)?;
+
+    // Steps 2–5: locate placeholders, patch /ByteRange, hash the covered
+    // ranges (same mechanics as sign_document).
+    let contents_offset = find_contents_placeholder(&pdf)
+        .ok_or_else(|| PdfError::write_error("cannot locate /Contents placeholder in output"))?;
+    let byterange_offset = find_byterange_placeholder(&pdf)
+        .ok_or_else(|| PdfError::write_error("cannot locate /ByteRange placeholder in output"))?;
+    let r1_start: u64 = 0;
+    let r1_end: u64 = contents_offset as u64;
+    let hex_field_len = 1 + RESERVED_SIG_SIZE * 2 + 1;
+    let r2_start: u64 = (contents_offset + hex_field_len) as u64;
+    let r2_len: u64 = pdf.len() as u64 - r2_start;
+    let byterange_str = format_byterange(r1_start, r1_end, r2_start, r2_len);
+    patch_bytes(&mut pdf, byterange_offset, byterange_str.as_bytes());
+
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(&pdf[r1_start as usize..r1_end as usize]);
+    hasher.update(&pdf[r2_start as usize..(r2_start + r2_len) as usize]);
+    let hash: [u8; 32] = hasher.finalize().into();
+
+    // Step 6: fetch the RFC 3161 token over the ByteRange digest.
+    let ts = super::tsp::request_content_timestamp(&hash, tsa_url, transport)?;
+    if ts.token.len() > RESERVED_SIG_SIZE {
+        return Err(PdfError::write_error(format!(
+            "RFC 3161 token ({} B) exceeds reserved space ({} B)",
+            ts.token.len(),
+            RESERVED_SIG_SIZE
+        )));
+    }
+
+    // Step 7: hex-encode the token into the /Contents slot.
+    let hex_sig = hex_encode(&ts.token);
+    let padded: String = format!("{:0<width$}", hex_sig, width = RESERVED_SIG_SIZE * 2);
+    patch_bytes(&mut pdf, contents_offset + 1, padded.as_bytes());
+
+    Ok(pdf)
+}
+
+/// First unused archive-timestamp field name: `ArchivalTimestamp`,
+/// `ArchivalTimestamp-2`, … (scans existing AcroForm field names).
+fn unique_archive_field_name(editor: &crate::editor::PdfEditor) -> Result<String> {
+    use crate::parser::objects::PdfObject;
+
+    let mut used: Vec<String> = Vec::new();
+    let catalog = editor.get_object(editor.catalog_id)?;
+    if let Some(cat_dict) = catalog.as_dict() {
+        if let Some(PdfObject::Reference(id, _)) = cat_dict.get("AcroForm") {
+            let id = *id;
+            if let Ok(obj) = editor.get_object(id) {
+                if let Some(acro) = obj.as_dict() {
+                    if let Some(PdfObject::Array(fields)) = acro.get("Fields") {
+                        for f in fields {
+                            let field_obj = match f {
+                                PdfObject::Reference(id, _) => editor.get_object(*id),
+                                other => Ok(other.clone()),
+                            };
+                            if let Ok(field) = field_obj {
+                                if let Some(d) = field.as_dict() {
+                                    if let Some(PdfObject::String(b)) = d.get("T") {
+                                        used.push(String::from_utf8_lossy(b).to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let base = "ArchivalTimestamp".to_owned();
+    if !used.iter().any(|n| n == &base) {
+        return Ok(base);
+    }
+    for n in 2..=u32::MAX {
+        let candidate = format!("{base}-{n}");
+        if !used.contains(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(PdfError::write_error(
+        "cannot generate an unused archive-timestamp field name",
+    ))
+}
+
+/// Build a DocTimeStamp signature field: `/SubFilter /ETSI.RFC3161`,
+/// `/ByteRange` + zero-filled `/Contents` placeholders, no signer metadata.
+fn build_timestamp_field(editor: &mut crate::editor::PdfEditor, field_name: &str) -> Result<()> {
+    use crate::parser::objects::{PdfDict, PdfObject};
+
+    let mut sig_value = PdfDict::new();
+    sig_value.insert("Type".to_owned(), PdfObject::Name("Sig".to_owned()));
+    sig_value.insert(
+        "Filter".to_owned(),
+        PdfObject::Name("Adobe.PPKLite".to_owned()),
+    );
+    sig_value.insert(
+        "SubFilter".to_owned(),
+        PdfObject::Name(super::pades::SUBFILTER_ETSI_RFC3161.to_owned()),
+    );
+    sig_value.insert(
+        "ByteRange".to_owned(),
+        PdfObject::Array(vec![PdfObject::Integer(999_999_999_999); 4]),
+    );
+    sig_value.insert(
+        "Contents".to_owned(),
+        PdfObject::String(vec![0u8; RESERVED_SIG_SIZE]),
+    );
+    let sig_value_id = editor.add_object(PdfObject::Dictionary(sig_value));
+
+    // Invisible widget annotation on page 1 (archive timestamps carry no
+    // visual appearance).
+    let (page_id, _) = editor.get_page_dict(0)?;
+    let mut sig_field = PdfDict::new();
+    sig_field.insert("Type".to_owned(), PdfObject::Name("Annot".to_owned()));
+    sig_field.insert("Subtype".to_owned(), PdfObject::Name("Widget".to_owned()));
+    sig_field.insert("FT".to_owned(), PdfObject::Name("Sig".to_owned()));
+    sig_field.insert(
+        "T".to_owned(),
+        PdfObject::String(field_name.as_bytes().to_vec()),
+    );
+    sig_field.insert("V".to_owned(), PdfObject::Reference(sig_value_id, 0));
+    sig_field.insert(
+        "Rect".to_owned(),
+        PdfObject::Array(vec![
+            PdfObject::Real(0.0),
+            PdfObject::Real(0.0),
+            PdfObject::Real(0.0),
+            PdfObject::Real(0.0),
+        ]),
+    );
+    sig_field.insert("P".to_owned(), PdfObject::Reference(page_id, 0));
+    sig_field.insert("Flags".to_owned(), PdfObject::Integer(4)); // Print
+    let sig_field_id = editor.add_object(PdfObject::Dictionary(sig_field));
+
+    add_to_page_annots(editor, 0, sig_field_id)?;
+    add_to_acroform(editor, sig_field_id)?;
+    Ok(())
 }
 
 // ── Internal: build signature field in the editor ────────────────────────────
