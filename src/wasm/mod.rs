@@ -10,6 +10,8 @@ pub mod document;
 // Editor and writer bindings require the full wasm feature (writer + forms + crypto).
 #[cfg(feature = "wasm-core")]
 pub mod editor;
+#[cfg(feature = "signatures")]
+pub mod signing;
 pub mod streaming;
 #[cfg(feature = "wasm-core")]
 pub mod text_edit;

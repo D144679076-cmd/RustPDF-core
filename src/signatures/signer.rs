@@ -87,6 +87,7 @@ pub struct SignatureOptions {
     /// - [`PadesLevel::Blta`] — B-LT + one archive DocTimeStamp appended
     ///   after signing (`add_archive_timestamp` is also public for periodic
     ///   re-timestamping by the caller).
+    ///
     /// Levels are validated, never guessed: a required input missing is a
     /// typed error. Setting `tsa_url` with level `Bb` still produces a
     /// timestamp (back-compat with the Phase A API).

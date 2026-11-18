@@ -1446,8 +1446,10 @@ impl WasmEditor {
             ltv: false,
             ltv_crls: Vec::new(),
             ltv_ocsps: Vec::new(),
+            chain_certs: Vec::new(),
             tsa_url: None,
             transport: None,
+            pades_level: crate::signatures::PadesLevel::Bb,
         };
         let signed = crate::signatures::sign_document(
             &self.original_bytes,
@@ -1462,7 +1464,9 @@ impl WasmEditor {
     /// Verify all digital signatures in the currently loaded PDF.
     ///
     /// Returns a JSON array of objects:
-    /// `[{"field_name":"Sig1","valid":true,"covers_whole_file":true,"signer_name":"Alice"}]`
+    /// `[{"field_name":"Sig1","valid":true,"covers_whole_file":true,"signer_name":"Alice","revocation":"good","pades_level":"B-B","doc_timestamp":false}]`
+    /// — `pades_level` is the *derived* PAdES baseline profile (B-B…B-LTA),
+    /// `doc_timestamp` marks ETSI.RFC3161 archive-timestamp entries.
     #[wasm_bindgen]
     pub fn verify_signatures(&self) -> Result<String, JsError> {
         let results = crate::signatures::verify_signatures(&self.original_bytes)
@@ -1472,7 +1476,7 @@ impl WasmEditor {
 }
 
 #[cfg(feature = "signatures")]
-fn sigs_to_json(results: &[crate::signatures::SignatureVerification]) -> String {
+pub(crate) fn sigs_to_json(results: &[crate::signatures::SignatureVerification]) -> String {
     let items: Vec<String> = results
         .iter()
         .map(|r| {
@@ -1507,8 +1511,10 @@ fn sigs_to_json(results: &[crate::signatures::SignatureVerification]) -> String 
                     crate::signatures::RevocationStatus::Unknown => "unknown",
                 }
             );
+            let pades = format!(",\"pades_level\":\"{}\"", r.pades_level);
+            let doc_timestamp = format!(",\"doc_timestamp\":{}", r.doc_timestamp);
             format!(
-                "{{\"field_name\":{},\"valid\":{},\"covers_whole_file\":{}{}{}{}{}{}{}}}",
+                "{{\"field_name\":{},\"valid\":{},\"covers_whole_file\":{}{}{}{}{}{}{}{}{}}}",
                 super::json_str(&r.field_name),
                 r.signature_valid,
                 r.covers_whole_file,
@@ -1518,6 +1524,8 @@ fn sigs_to_json(results: &[crate::signatures::SignatureVerification]) -> String 
                 ts_trusted,
                 chain,
                 revocation,
+                pades,
+                doc_timestamp,
             )
         })
         .collect();

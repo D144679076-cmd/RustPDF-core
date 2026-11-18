@@ -501,8 +501,20 @@ mod tests {
         good: bool,
         nonce: Option<u64>,
     ) -> Vec<u8> {
+        build_ocsp_signed_by(cert_der, issuer_cert_der, test_rsa_key(), good, nonce)
+    }
+
+    /// [`build_ocsp_for`] signed with an arbitrary issuer key — e.g. the
+    /// intermediate CA's key for a response the issuer cert (chain_inter.der)
+    /// must verify.
+    fn build_ocsp_signed_by(
+        cert_der: &[u8],
+        issuer_cert_der: &[u8],
+        key: rsa::RsaPrivateKey,
+        good: bool,
+        nonce: Option<u64>,
+    ) -> Vec<u8> {
         use pdf_core::signatures::revocation::sha1_certid_hashes;
-        let key = test_rsa_key();
         let cert = x509_cert::certificate::Certificate::from_der(cert_der).expect("cert");
         let issuer_cert =
             x509_cert::certificate::Certificate::from_der(issuer_cert_der).expect("issuer cert");
@@ -1475,5 +1487,115 @@ mod tests {
             pdf_core::signatures::PadesLevel::Bt,
             "archive timestamp over B-T never claims B-LTA"
         );
+    }
+
+    // ── Phase E: WASM sign-options JSON bridge + Part 1 exit criterion ──────
+
+    #[test]
+    fn sign_options_json_round_trip() {
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+
+        // Offline B-B straight from the options JSON.
+        let opts = pdf_core::signatures::options_json::parse_sign_options_json(
+            r#"{"field_name":"JsonSig","rect":[10,10,200,50],"reason":"via json"}"#,
+        )
+        .expect("parse");
+        assert_eq!(opts.field_name, "JsonSig");
+        assert_eq!(opts.rect, [10.0, 10.0, 200.0, 50.0]);
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &opts,
+        )
+        .expect("sign from JSON options");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid, "{:?}", v.error);
+        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bb);
+
+        // B-T from JSON — the transport is injected after parsing (the JSON
+        // layer never carries it; the wasm host attaches the JS callback).
+        let mut opts = pdf_core::signatures::options_json::parse_sign_options_json(
+            r#"{"rect":[10,10,200,50],"tsa_url":"http://tsa.test","pades_level":"B-T"}"#,
+        )
+        .expect("parse");
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: None,
+        }));
+        let signed = sign_document(
+            &pdf,
+            &fixture("test_key.der"),
+            &fixture("test_cert.der"),
+            &opts,
+        )
+        .expect("B-T sign from JSON options");
+        let v = &verify_signatures(&signed).expect("verify")[0];
+        assert!(v.signature_valid, "{:?}", v.error);
+        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bt);
+        assert_eq!(v.timestamp_trusted, Some(true));
+    }
+
+    /// Part 1 exit criterion: fixture chain → `pades_level: B-LT`,
+    /// `trust: Trusted`, `revocation: Good` in a single verify.
+    ///
+    /// Signs with a leaf issued by the pathlen:0 intermediate (3-level path
+    /// leaf → inter → root), carries intermediate + root as chain certs,
+    /// supplies the issuer-signed OCSP out-of-band (the fixture has no AIA),
+    /// takes a real RFC 3161 content timestamp, and anchors verification to
+    /// the bundled test root via an explicit [`TrustStore`].
+    #[test]
+    fn part1_exit_b_lt_trusted_good_with_anchored_root() {
+        use rsa::pkcs8::DecodePrivateKey;
+        activate_test_license();
+        let pdf = fixture("minimal.pdf");
+
+        let mut opts = ltv_options();
+        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.tsa_url = Some("http://tsa.test".to_owned());
+        opts.chain_certs = vec![fixture("chain_inter.der"), fixture("chain_root.der")];
+        let inter_key = rsa::RsaPrivateKey::from_pkcs8_der(&fixture("chain_inter_key.der"))
+            .expect("intermediate key parses");
+        opts.ltv_ocsps = vec![build_ocsp_signed_by(
+            &fixture("chain_inter_leaf.der"),
+            &fixture("chain_inter.der"),
+            inter_key,
+            true,
+            None,
+        )];
+        opts.transport = Some(std::sync::Arc::new(MockTsa {
+            digest_override: None,
+        }));
+
+        let signed = sign_document(
+            &pdf,
+            &fixture("chain_inter_leaf_key.der"),
+            &fixture("chain_inter_leaf.der"),
+            &opts,
+        )
+        .expect("B-LT sign with an intermediate-issued cert");
+
+        let store = pdf_core::signatures::TrustStore::from_cert_ders(&[&fixture("chain_root.der")]);
+        let results = pdf_core::signatures::verify_signatures_with_store(&signed, &store, None)
+            .expect("verify");
+        let v = &results[0];
+        assert!(v.signature_valid, "{:?}", v.error);
+        assert_eq!(
+            v.pades_level,
+            pdf_core::signatures::PadesLevel::Blt,
+            "trusted timestamp + embedded revocation material → B-LT"
+        );
+        let chain = v.chain.as_ref().expect("chain outcome");
+        assert_eq!(
+            chain.trust,
+            pdf_core::signatures::TrustLevel::Trusted,
+            "root bundled as an explicit trust anchor"
+        );
+        assert_eq!(
+            v.revocation,
+            pdf_core::signatures::RevocationStatus::Good,
+            "issuer-signed OCSP cached in the DSS"
+        );
+        assert_eq!(v.timestamp_trusted, Some(true), "real RFC 3161 token");
     }
 }

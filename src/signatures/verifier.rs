@@ -53,7 +53,7 @@ pub struct SignatureVerification {
 /// Returns one [`SignatureVerification`] per `/Sig` field found. Returns an
 /// empty `Vec` when the document contains no AcroForm or no signature fields.
 pub fn verify_signatures(doc_bytes: &[u8]) -> Result<Vec<SignatureVerification>> {
-    verify_signatures_impl(doc_bytes, None)
+    verify_signatures_impl(doc_bytes, None, None)
 }
 
 /// Verify all signatures, *fetching* missing revocation material over the
@@ -70,11 +70,28 @@ pub fn verify_signatures_with_transport(
     doc_bytes: &[u8],
     transport: &dyn super::tsp::HttpTransport,
 ) -> Result<Vec<SignatureVerification>> {
-    verify_signatures_impl(doc_bytes, Some(transport))
+    verify_signatures_impl(doc_bytes, None, Some(transport))
+}
+
+/// Verify all signatures against an explicit trust-anchor [`super::trust::TrustStore`]
+/// (enterprise-bundled roots) instead of the default store.
+///
+/// `transport` is optional: `None` = fully offline (embedded DSS/CMS material
+/// only), `Some(t)` = fetch missing revocation material on `Unknown` verdicts
+/// (AIA chasing, Phase B). Without the `trust-roots` feature the default
+/// store is empty (legacy anchor-free behaviour) — this entry point is how a
+/// host anchors verification to *its own* bundled roots on any feature set.
+pub fn verify_signatures_with_store(
+    doc_bytes: &[u8],
+    store: &super::trust::TrustStore,
+    transport: Option<&dyn super::tsp::HttpTransport>,
+) -> Result<Vec<SignatureVerification>> {
+    verify_signatures_impl(doc_bytes, Some(store), transport)
 }
 
 fn verify_signatures_impl(
     doc_bytes: &[u8],
+    store: Option<&super::trust::TrustStore>,
     transport: Option<&dyn super::tsp::HttpTransport>,
 ) -> Result<Vec<SignatureVerification>> {
     let doc = PdfDocument::parse(doc_bytes.to_vec())?;
@@ -91,7 +108,7 @@ fn verify_signatures_impl(
 
     let mut results = Vec::new();
     for field_ref in &fields {
-        if let Some(v) = verify_field(&doc, field_ref, doc_bytes, transport)? {
+        if let Some(v) = verify_field(&doc, field_ref, doc_bytes, store, transport)? {
             results.push(v);
         }
     }
@@ -141,6 +158,7 @@ fn verify_field(
     doc: &PdfDocument,
     field_ref: &PdfObject,
     doc_bytes: &[u8],
+    store: Option<&super::trust::TrustStore>,
     transport: Option<&dyn super::tsp::HttpTransport>,
 ) -> Result<Option<SignatureVerification>> {
     let field_obj = doc.resolve(field_ref)?;
@@ -252,7 +270,7 @@ fn verify_field(
         Ok((signer_name, timestamp, timestamp_trusted)) => {
             // Post-signature cryptographic checks: chain + revocation over the
             // embedded material (CMS pool ∪ DSS pools ∪ this VRI entry).
-            let chain = Some(chain_check(doc, cms_der));
+            let chain = Some(chain_check(doc, cms_der, store));
             let revocation = match transport {
                 Some(t) => revocation_check_net(doc, cms_der, t),
                 None => revocation_check(doc, cms_der),
@@ -310,10 +328,16 @@ fn now_unix() -> Option<u64> {
 
 /// Chain validation over CMS certificates ∪ DSS /Certs ∪ VRI /Cert material.
 ///
-/// With the `trust-roots` feature the bundled Mozilla root store is used as
-/// trust anchors (loaded once, lazily) and the outcome carries a
-/// [`super::chain::TrustLevel`]; without it, legacy anchor-free validation.
-fn chain_check(doc: &PdfDocument, cms_der: &[u8]) -> super::chain::ChainOutcome {
+/// `store` overrides the default anchor set: `Some` validates against the
+/// caller's anchors (enterprise-bundled roots), `None` falls back to the
+/// bundled Mozilla root store with the `trust-roots` feature (loaded once,
+/// lazily) or legacy anchor-free validation without it. The outcome carries
+/// a [`super::chain::TrustLevel`].
+fn chain_check(
+    doc: &PdfDocument,
+    cms_der: &[u8],
+    store: Option<&super::trust::TrustStore>,
+) -> super::chain::ChainOutcome {
     let Ok(parsed) = super::cms_parse::parse_cms_signed_data(cms_der) else {
         return super::chain::ChainOutcome::default();
     };
@@ -321,6 +345,9 @@ fn chain_check(doc: &PdfDocument, cms_der: &[u8]) -> super::chain::ChainOutcome 
     let signer_der = pool.first().cloned().unwrap_or_default();
     extend_pool_from_dss(doc, &mut pool, DssKind::Certs, cms_der);
     let pool_refs: Vec<&[u8]> = pool.iter().map(|c| c.as_slice()).collect();
+    if let Some(store) = store {
+        return super::chain::validate_chain_anchored(&signer_der, &pool_refs, store, now_unix());
+    }
     #[cfg(feature = "trust-roots")]
     {
         use std::sync::OnceLock;

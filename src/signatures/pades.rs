@@ -47,6 +47,25 @@ impl fmt::Display for PadesLevel {
     }
 }
 
+/// Parse a standard PAdES level name (`"B-B"`, `"B-T"`, `"B-LT"`,
+/// `"B-LTA"`; case-insensitive) — the inverse of [`Display`](fmt::Display).
+/// Used by the sign-options JSON bridge (Phase E).
+impl std::str::FromStr for PadesLevel {
+    type Err = crate::error::PdfError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "B-B" => Ok(PadesLevel::Bb),
+            "B-T" => Ok(PadesLevel::Bt),
+            "B-LT" => Ok(PadesLevel::Blt),
+            "B-LTA" => Ok(PadesLevel::Blta),
+            other => Err(crate::error::PdfError::write_error(format!(
+                "unknown pades_level \"{other}\" (expected B-B, B-T, B-LT or B-LTA)"
+            ))),
+        }
+    }
+}
+
 /// PAdES DocTimeStamp `/SubFilter` value (ETSI EN 319 142-1 §A.2 / Part 4).
 pub const SUBFILTER_ETSI_RFC3161: &str = "ETSI.RFC3161";
 
@@ -117,5 +136,23 @@ mod tests {
         assert_eq!(PadesLevel::Bt.to_string(), "B-T");
         assert_eq!(PadesLevel::Blt.to_string(), "B-LT");
         assert_eq!(PadesLevel::Blta.to_string(), "B-LTA");
+    }
+
+    #[test]
+    fn from_str_round_trips_display_names() {
+        for level in [
+            PadesLevel::Bb,
+            PadesLevel::Bt,
+            PadesLevel::Blt,
+            PadesLevel::Blta,
+        ] {
+            let s = level.to_string();
+            assert_eq!(s.parse::<PadesLevel>().expect("parse back"), level);
+            // Case-insensitive: hosts may send "b-lt".
+            let lower = s.to_ascii_lowercase();
+            assert_eq!(lower.parse::<PadesLevel>().expect("lowercase"), level);
+        }
+        let err = "B-XYZ".parse::<PadesLevel>().expect_err("unknown level");
+        assert!(err.to_string().contains("unknown pades_level"), "{err}");
     }
 }
