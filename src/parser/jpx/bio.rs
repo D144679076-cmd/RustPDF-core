@@ -72,6 +72,7 @@ impl<'a> BioReader<'a> {
 /// Tag-tree decoder (`opj_tgt.c`). A tree over `cw × ch` leaves; each node
 /// keeps `value` (lowest threshold confirmed by a 1 bit) and `low` (highest
 /// threshold denied so far).
+#[derive(Debug)]
 pub struct TagTree {
     /// `(value, low)` per node, level order (leaves first).
     nodes: Vec<(i32, i32)>,
@@ -98,8 +99,9 @@ impl TagTree {
         }
         let (mut level_w, mut level_h) = (cw, ch);
         loop {
-            let pw = (level_w + 1).div_ceil(2);
-            let ph = (level_h + 1).div_ceil(2);
+            // C `(nplh + 1) / 2` = ceil(level / 2) — parent grid size
+            let pw = level_w.div_ceil(2);
+            let ph = level_h.div_ceil(2);
             let pn = pw * ph;
             if pn == child_indices.len() {
                 // top level is already a single-node (root) grid
@@ -255,12 +257,41 @@ mod tests {
     }
 
     #[test]
+    fn tagtree_2x2_has_single_root() {
+        // OpenJPEG tgt_create: parent grid = ceil(level/2), i.e. C's
+        // `(w + 1) / 2` — for w=2 that is 1, so 2x2 leaves yield exactly one
+        // root (5 nodes). Regression: computing ceil((w+1)/2) instead built a
+        // 2x2 "parent" grid, terminated the loop immediately and dropped the
+        // root, making multi-leaf trees decode leaf-only bits.
+        let tree = TagTree::new(2, 2);
+        assert_eq!(tree.parent.len(), 5);
+        assert_eq!(tree.parent[4], usize::MAX); // root
+        for leaf in 0..4 {
+            assert_eq!(tree.parent[leaf], 4);
+        }
+    }
+
+    #[test]
+    fn tagtree_2x2_inclusion_consumes_root_and_leaf_bits() {
+        // All four leaves included at threshold 1: the root bit is written
+        // once, then one bit per leaf → 5 bits total. A root-less tree would
+        // consume only 4 and misalign everything after.
+        let mut tree = TagTree::new(2, 2);
+        let mut bio = BioReader::new(&[0b1111_1000, 0b0100_0000]);
+        for leaf in 0..4 {
+            assert_eq!(tree.decode(&mut bio, leaf, 1), 1, "leaf {leaf}");
+        }
+        assert_eq!(bio.read(3), 0b000);
+    }
+
+    #[test]
     fn tagtree_3x3_leaf_structure() {
         // 3x3 grid: leaf level 9 nodes, parent level 2x2, root 1x1.
         let tree = TagTree::new(3, 3);
         assert_eq!(tree.n_leaves(), 9);
         assert_eq!(tree.cw(), 3);
         assert_eq!(tree.ch(), 3);
+        assert_eq!(tree.parent.len(), 9 + 4 + 1);
     }
 
     #[test]

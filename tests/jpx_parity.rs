@@ -90,3 +90,64 @@ fn gray_64_lossy_close_to_reference() {
 fn rgb_64_lossy_close_to_reference() {
     lossy_max_diff("jpx_rgb_64_lossy", 3);
 }
+
+// ---------------------------------------------------------------------------
+// Phase F: ROI, precinct partitions, code-block styles, progression orders
+// ---------------------------------------------------------------------------
+
+/// Exact-match parity for a reversible fixture (lossy cases are covered by
+/// [`lossy_max_diff`] above).
+fn exact(name: &str) {
+    let (data, reference) = fixture(name);
+    let img = jpx::decode(&data).expect("decode failed");
+    let (w, h, n, pixels) = img.interleaved_u8();
+    assert_eq!(
+        (w as usize, h as usize, n),
+        (64, 64, reference.len() / (64 * 64)),
+        "{name}: unexpected output shape"
+    );
+    let d = diff_count(&pixels, &reference);
+    assert_eq!(d, 0, "{name}: {d} of {} samples differ", reference.len());
+}
+
+#[test]
+fn precincts_match_reference() {
+    // multi-precinct partitions (PPx=PPy=3) + PLT packet-length markers
+    exact("jpx_precincts");
+}
+
+#[test]
+fn bypass_codeblocks_match_reference() {
+    // LAZY (BYPASS) + SEGSYM code-block styles (raw T1 passes)
+    exact("jpx_bypass");
+}
+
+#[test]
+fn progression_orders_match_reference() {
+    // same source, four different progression orders over a multi-precinct
+    // grid — the position-order walks (RPCL/PCRL/CPRL) must produce the
+    // identical packet stream semantics
+    exact("jpx_prog_rlcp");
+    exact("jpx_prog_rpcl");
+    exact("jpx_prog_pcrl");
+    exact("jpx_prog_cprl");
+}
+
+#[test]
+fn roi_match_reference() {
+    // RGN maxshift marker in the main header; reference decode runs through
+    // OpenJPEG's ROI decoder (both sides must invert maxshift identically)
+    let (data, reference) = fixture("jpx_roi");
+    let img = jpx::decode(&data).expect("decode failed");
+    let (w, h, n, pixels) = img.interleaved_u8();
+    assert_eq!((w as usize, h as usize), (16, 16), "roi: unexpected shape");
+    assert_eq!(n, 1);
+    let d = diff_count(&pixels, &reference);
+    assert_eq!(d, 0, "roi: {d} of {} samples differ", reference.len());
+}
+
+#[test]
+fn flat_sparse_match_reference() {
+    // mostly flat image: empty code blocks next to populated ones
+    exact("jpx_flat_sparse");
+}

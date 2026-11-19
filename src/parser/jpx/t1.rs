@@ -5,12 +5,14 @@
 //! `t1_dec_refpass_mqc`, `t1_dec_clnpass`, `t1_dec_*_raw`, `t1_decode_cblk`)
 //! with the 8-bit-neighbour flag encoding and the LUTs in [`super::t1_luts`].
 //!
-//! Wavelet-lite scope (plan §1.5): ROI (`roishift`) is not implemented and
-//! the VSC code-block style is ignored (logged) — both are rare in PDFs and
-//! only affect interior coefficient values, never structure.
+//! ROI (Phase F): `roishift` shifts the first decoded bit-plane up
+//! (`bpno_plus_one = roishift + numbps`, OpenJPEG `t1.c`) and the caller
+//! applies the maxshift inverse after decoding — see `mod::roi_unshift`.
+//! The VSC code-block style is ignored (logged), as in OpenJPEG's decoder.
 
 use super::mqc::{MqDecoder, RawDecoder};
 use super::t1_luts::{LUT_CTXNO_SC, LUT_CTXNO_ZC, LUT_SPB};
+use crate::error::{PdfError, Result};
 
 /// Context numbers (T1_CTXNO_*).
 pub const CTXNO_ZC: usize = 0;
@@ -40,12 +42,16 @@ const SIG: u16 = 0x1000;
 const REFINE: u16 = 0x2000;
 const VISIT: u16 = 0x4000;
 
-/// Code-block style flags (J2K_CCP_CBLKSTY_*).
+/// Code-block style flags (ISO 15444-1 Table A.21 / OpenJPEG `j2k.h`).
 pub const CBLKSTY_LAZY: u8 = 0x01;
-pub const CBLKSTY_TERMALL: u8 = 0x02;
-pub const CBLKSTY_RESET: u8 = 0x04;
-pub const CBLKSTY_SEGSYM: u8 = 0x08;
-pub const CBLKSTY_VSC: u8 = 0x10;
+pub const CBLKSTY_RESET: u8 = 0x02;
+pub const CBLKSTY_TERMALL: u8 = 0x04;
+pub const CBLKSTY_VSC: u8 = 0x08;
+pub const CBLKSTY_PTERM: u8 = 0x10;
+pub const CBLKSTY_SEGSYM: u8 = 0x20;
+/// HTJ2K (ISO 15444-15) code-blocks — detected and rejected as typed error.
+pub const CBLKSTY_HT: u8 = 0x40;
+pub const CBLKSTY_HTMIXED: u8 = 0x80;
 
 /// One decoded code-block segment: its raw bytes and the number of coding
 /// passes it carries (from the packet header, T2).
@@ -174,9 +180,13 @@ impl<'a> T1<'a> {
         let idx = self.flag_idx(j, i);
         let flag = self.flags[idx];
         if (flag & SIG_OTH) != 0 && (flag & (SIG | VISIT)) == 0 {
-            let v = self.raw.as_mut().unwrap().decode();
-            self.data[j * self.w + i] = if v == 1 { -oneplushalf } else { oneplushalf };
-            self.update_flags(idx, v);
+            // raw coding: first bit = significance, second (only when
+            // significant) = sign (opj_t1_dec_sigpass_step_raw)
+            if self.raw.as_mut().unwrap().decode() == 1 {
+                let v = self.raw.as_mut().unwrap().decode();
+                self.data[j * self.w + i] = if v == 1 { -oneplushalf } else { oneplushalf };
+                self.update_flags(idx, v);
+            }
             self.flags[idx] |= VISIT;
         }
     }
@@ -353,27 +363,50 @@ impl<'a> T1<'a> {
 
     /// `t1_decode_cblk`: run all segments' passes in order. `orient` is the
     /// band number (0 = LL, 1 = HL, 2 = LH, 3 = HH); `numbps` the effective
-    /// bit-plane count from the packet header; `cblksty` the code-block style.
-    pub fn decode_cblk(&mut self, segs: &[Seg<'a>], orient: usize, numbps: u32, cblksty: u8) {
+    /// bit-plane count from the packet header; `cblksty` the code-block
+    /// style; `roishift` the ROI shift from the `RGN` marker (0 = none) —
+    /// ROI code-blocks start decoding `roishift` bit-planes higher
+    /// (OpenJPEG: `bpno_plus_one = roishift + cblk->numbps`). Errors when
+    /// the combined bit-plane count would overflow the pass shifts (R1).
+    pub fn decode_cblk(
+        &mut self,
+        segs: &[Seg<'a>],
+        orient: usize,
+        numbps: u32,
+        cblksty: u8,
+        roishift: u32,
+    ) -> Result<()> {
         if cblksty & CBLKSTY_VSC != 0 && !self.warn_vsc {
             self.warn_vsc = true;
             log::warn!("JPX: VSC code-block style not supported; decoding without it");
         }
-        let mut bpno = numbps as i32 - 1;
+        let bpno_plus_one = roishift + numbps;
+        if bpno_plus_one >= 31 {
+            return Err(PdfError::invalid_token(
+                0,
+                format!("ROI bit-planes {bpno_plus_one} >= 31 unsupported"),
+            ));
+        }
+        let mut bpno = bpno_plus_one as i32 - 1;
         let mut passtype = 2usize; // clean-up pass first
         for seg in segs {
             if seg.data.is_empty() {
                 continue;
             }
-            // BYPASS (LAZY) mode switch
-            let raw =
-                bpno <= (numbps as i32 - 1 - 4) && passtype < 2 && (cblksty & CBLKSTY_LAZY) != 0;
+            // BYPASS (LAZY) mode switch (bpno_plus_one <= numbps - 4)
+            let raw = bpno < numbps as i32 - 4 && passtype < 2 && (cblksty & CBLKSTY_LAZY) != 0;
             if raw {
                 self.raw = Some(RawDecoder::new(seg.data));
             } else {
                 self.mqc = Some(MqDecoder::new(seg.data));
             }
             for _ in 0..seg.numpasses {
+                // OpenJPEG: passes run only while bpno_plus_one >= 1 — a
+                // stream may announce more passes than bit planes (R1: no
+                // negative shift amounts).
+                if bpno < 0 {
+                    break;
+                }
                 match passtype {
                     0 => self.sigpass(bpno + 1, orient, raw),
                     1 => self.refpass(bpno + 1, raw),
@@ -393,6 +426,7 @@ impl<'a> T1<'a> {
         }
         self.mqc = None;
         self.raw = None;
+        Ok(())
     }
 }
 
@@ -413,7 +447,7 @@ mod tests {
         let mut data = vec![0i32; 64];
         let mut flags = vec![0u16; (8 + 2) * (8 + 2)];
         let mut t1 = T1::new(8, 8, &mut data, &mut flags);
-        t1.decode_cblk(&segs, 0, 8, 0);
+        t1.decode_cblk(&segs, 0, 8, 0, 0).unwrap();
         let (data, flags) = t1.into_parts();
         assert!(data.iter().all(|&v| v == 0));
         assert!(flags.iter().all(|&v| v == 0));
@@ -497,8 +531,19 @@ mod tests {
         // sig → raw. Simplest: call sigpass directly through decode with
         // LAZY and check it doesn't panic; exact bit-level vectors come
         // from the glymur end-to-end tests.
-        t1.decode_cblk(&segs, 1, 12, CBLKSTY_LAZY);
+        t1.decode_cblk(&segs, 1, 12, CBLKSTY_LAZY, 0).unwrap();
         let (data, _flags) = t1.into_parts();
         let _ = data;
+    }
+
+    #[test]
+    fn roi_start_guard_rejects_overflowing_planes() {
+        // roishift + numbps >= 31 would overflow `1 << bpno` in the passes.
+        let segs: Vec<Seg> = Vec::new();
+        let mut data = vec![0i32; 4];
+        let mut flags = vec![0u16; (2 + 2) * (2 + 2)];
+        let mut t1 = T1::new(2, 2, &mut data, &mut flags);
+        assert!(t1.decode_cblk(&segs, 0, 30, 0, 1).is_err());
+        assert!(t1.decode_cblk(&segs, 0, 30, 0, 0).is_ok());
     }
 }

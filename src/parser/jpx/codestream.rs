@@ -7,6 +7,8 @@
 
 use crate::error::{PdfError, Result};
 
+use super::t1::{CBLKSTY_HT, CBLKSTY_HTMIXED};
+
 // Marker codes (Annex A).
 const SOC: u16 = 0xff4f;
 const SIZ: u16 = 0xff51;
@@ -20,7 +22,10 @@ const TLM: u16 = 0xff55;
 const PLM: u16 = 0xff57;
 const PLT: u16 = 0xff58;
 const PPM: u16 = 0xff60;
+const PPT: u16 = 0xff61;
 const COM: u16 = 0xff64;
+const CAP: u16 = 0xff50; // Part 15 capabilities (HTJ2K files)
+const CPF: u16 = 0xff59; // Part 15 corresponding profile
 const SOT: u16 = 0xff90;
 const SOD: u16 = 0xff93;
 const EOC: u16 = 0xffd9;
@@ -69,6 +74,12 @@ pub struct Tccp {
     /// reversible). Irreversible step size is
     /// `2^(expn - numgbits) * (1 + mant / 2048)`.
     pub mant: Vec<u16>,
+    /// ROI shift per component from the `RGN` marker (0 = no ROI).
+    pub roishift: u32,
+    /// Precinct width/height exponents per resolution (SPcod/SPcoc list
+    /// when Scod bit 0 is set, else 15 = 2^15, one entry per resolution).
+    pub prcw: Vec<u32>,
+    pub prch: Vec<u32>,
 }
 
 impl Default for Tccp {
@@ -85,6 +96,9 @@ impl Default for Tccp {
             numgbits: 2,
             expn: Vec::new(),
             mant: Vec::new(),
+            roishift: 0,
+            prcw: vec![15],
+            prch: vec![15],
         }
     }
 }
@@ -169,7 +183,7 @@ fn parse_siz(d: &[u8], off: usize, len: usize, cs: &mut Codestream, base: usize)
 fn parse_cod(
     d: &[u8],
     off: usize,
-    _len: usize,
+    len: usize,
     coc: bool,
     cs: &mut Codestream,
     base: usize,
@@ -209,13 +223,37 @@ fn parse_cod(
     if transform > 1 {
         return err(base + p, format!("unknown wavelet transform {transform}"));
     }
-    if scod & 0x01 != 0 {
-        // precinct sizes defined — reject (wavelet-lite: single precinct)
-        return err(base + p, "precinct partitioning (Scod bit 0) not supported");
-    }
     if cbw_exp > 12 || cbh_exp > 12 || num_decomps > 16 {
         return err(base + p, "COD sizes out of range");
     }
+    // HTJ2K (Part 15) code-blocks — a different entropy coder; detect and
+    // reject as typed error instead of silently mis-decoding Part 14 data.
+    if cblk_sty & (CBLKSTY_HT | CBLKSTY_HTMIXED) != 0 {
+        return err(
+            base + p,
+            "HTJ2K (Part 15) code-blocks not supported (cblksty HT bits)",
+        );
+    }
+    // SPcod/SPcoc precinct sizes (Scod bit 0): one PPx|PPy byte per
+    // resolution level (num_decomps + 1 entries). Default (bit clear):
+    // 2^15 everywhere = a single precinct per resolution.
+    let nres = num_decomps as usize + 1;
+    let (prcw, prch) = if scod & 0x01 != 0 {
+        if p + nres > off + len {
+            return err(base + p, "COD precinct size list truncated");
+        }
+        let mut prcw = Vec::with_capacity(nres);
+        let mut prch = Vec::with_capacity(nres);
+        for i in 0..nres {
+            let b = d[p + i];
+            prcw.push((b & 0x0f) as u32);
+            prch.push((b >> 4) as u32);
+        }
+        p += nres;
+        (prcw, prch)
+    } else {
+        (vec![15; nres], vec![15; nres])
+    };
     let prog = match prog_raw {
         0 => ProgOrder::Lrcp,
         1 => ProgOrder::Rlcp,
@@ -232,6 +270,8 @@ fn parse_cod(
         tccp.cbw_exp = cbw_exp;
         tccp.cbh_exp = cbh_exp;
         tccp.cblk_sty = cblk_sty;
+        tccp.prcw = prcw.clone();
+        tccp.prch = prch.clone();
     };
     if coc {
         apply(&mut cs.tccps[compno.unwrap()]);
@@ -334,6 +374,38 @@ fn parse_qcd(
         t.mant = mant.clone();
     }
     Ok(p - off)
+}
+
+/// Parse an `RGN` marker (Annex A.8.4): `Crgn` component number (1 byte
+/// when Csiz < 257, else 2), `Srgn` style (0 = maxshift, the only defined
+/// value), `SPrgn` shift. Stores the per-component ROI shift (main-header
+/// RGN applies to every tile; a tile-part RGN overrides it — both land on
+/// the shared per-component `Tccp`, matching the rest of the tile-part
+/// parameter model).
+fn parse_rgn(d: &[u8], off: usize, len: usize, cs: &mut Codestream, base: usize) -> Result<()> {
+    let comp_room = if cs.comps.len() < 257 { 1 } else { 2 };
+    if len < comp_room + 2 {
+        return err(base + off, "RGN too short");
+    }
+    let compno = if comp_room == 1 {
+        d[off] as usize
+    } else {
+        u16be(d, off) as usize
+    };
+    if compno >= cs.comps.len() {
+        return err(base + off, "RGN component out of range");
+    }
+    let srgn = d[off + comp_room];
+    if srgn != 0 {
+        return err(
+            base + off + comp_room,
+            format!("unsupported ROI style {srgn} (only maxshift = 0)"),
+        );
+    }
+    let spgn = d[off + comp_room + 1];
+    log::debug!("JPX: RGN component {compno} roishift={spgn}");
+    cs.tccps[compno].roishift = spgn as u32;
+    Ok(())
 }
 
 /// Parse a codestream: optional JP2 wrapper, main header, tile parts.
@@ -443,13 +515,18 @@ pub fn parse(data: &[u8]) -> Result<Codestream> {
                 parse_qcd(body, seg_body, len - 2, true, &mut cs, seg_start)?;
             }
             RGN => {
-                log::warn!("JPX: ROI (RGN marker) present; decoding without ROI scaling");
+                parse_rgn(body, seg_body, len - 2, &mut cs, seg_start)?;
             }
             POC => {
                 return err(p, "progression order change (POC) not supported");
             }
-            PPM => {
-                return err(p, "packed packet headers (PPM) not supported");
+            PPM | PPT => {
+                return err(p, "packed packet headers (PPM/PPT) not supported");
+            }
+            // Part 15 markers: consumed without action — HT itself is
+            // rejected via the cblksty bits in COD/COC.
+            CAP | CPF => {
+                log::debug!("JPX: Part 15 marker 0x{marker:04x} present (non-HT)");
             }
             TLM | PLM | PLT | COM => { /* informational: skip */ }
             other => {
@@ -488,10 +565,60 @@ fn parse_tile_part(
     let _tpsot = body[p + 8];
     let _tnsot = body[p + 9];
     p += 10;
-    if u16be(body, p) != SOD {
-        return err(p, "SOT not followed by SOD");
+    if cs.comps.is_empty() {
+        return err(seg_start, "tile part before SIZ");
     }
-    p += 2;
+    // Tile-part header: markers between SOT and SOD. COD/COC/QCD/QCC/RGN
+    // override the main-header parameters for this tile (applied to the
+    // shared per-component Tccp — the decoder does not model per-tile
+    // parameter sets); TLM/PLM/PLT/COM/CAP/CPF are informational; PPM/PPT
+    // and POC remain unsupported typed errors.
+    loop {
+        if p + 2 > body.len() {
+            return err(seg_start, "truncated tile-part header (no SOD)");
+        }
+        let marker = u16be(body, p);
+        if marker == SOD {
+            p += 2;
+            break;
+        }
+        if p + 4 > body.len() {
+            return err(p, "truncated marker segment in tile-part header");
+        }
+        let len = u16be(body, p + 2) as usize;
+        if len < 2 || p + 2 + len > body.len() {
+            return err(p + 2, "invalid marker segment length in tile-part header");
+        }
+        let seg_body = p + 4;
+        match marker {
+            COD => {
+                parse_cod(body, seg_body, len - 2, false, cs, seg_start)?;
+            }
+            COC => {
+                parse_cod(body, seg_body, len - 2, true, cs, seg_start)?;
+            }
+            QCD => {
+                parse_qcd(body, seg_body, len - 2, false, cs, seg_start)?;
+            }
+            QCC => {
+                parse_qcd(body, seg_body, len - 2, true, cs, seg_start)?;
+            }
+            RGN => {
+                parse_rgn(body, seg_body, len - 2, cs, seg_start)?;
+            }
+            POC => return err(p, "progression order change (POC) not supported"),
+            PPM | PPT => return err(p, "packed packet headers (PPM/PPT) not supported"),
+            TLM | PLM | PLT | COM | CAP | CPF => { /* informational: skip */ }
+            SIZ | SOC | EOC | SOT => return err(p, "illegal marker in tile-part header"),
+            other => {
+                return err(
+                    p,
+                    format!("unknown marker 0x{other:04x} in tile-part header"),
+                );
+            }
+        }
+        p = seg_body + len - 2;
+    }
     let data_end = if psot == 0 {
         // runs to EOC or next marker (0xff followed by non-data)
         let mut e = p;
@@ -603,10 +730,118 @@ mod tests {
     }
 
     #[test]
-    fn rejects_precinct_partition() {
+    fn parses_precinct_size_list() {
         let mut d = minimal_codestream();
         let pos = d.windows(2).position(|w| w == COD.to_be_bytes()).unwrap();
-        d[pos + 4] = 0x01; // Scod bit 0
+        let lcod = u16be(&d, pos + 2) as usize;
+        d[pos + 4] = 0x01; // Scod bit 0: precinct sizes defined
+                           // append one PPx|PPy byte (decomps=0 → 1 entry), grow Lcod
+        d.insert(pos + 2 + lcod, 0x44); // PPx=4, PPy=4 (16×16 precincts)
+        let nl = u16be(&d, pos + 2) + 1;
+        d[pos + 2..pos + 4].copy_from_slice(&nl.to_be_bytes());
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].prcw, vec![4]);
+        assert_eq!(cs.tccps[0].prch, vec![4]);
+    }
+
+    #[test]
+    fn rejects_truncated_precinct_list() {
+        let mut d = minimal_codestream();
+        let pos = d.windows(2).position(|w| w == COD.to_be_bytes()).unwrap();
+        d[pos + 4] = 0x01; // Scod bit 0 but no PPx|PPy byte follows
+        assert!(parse(&d).is_err());
+    }
+
+    /// Insert `seg` (marker segment bytes) into the main header, i.e. just
+    /// before SOT (tile-part Psot only covers data from SOT on).
+    fn insert_main_header(d: &mut Vec<u8>, seg: &[u8]) {
+        let sot = d.windows(2).position(|w| w == SOT.to_be_bytes()).unwrap();
+        d.splice(sot..sot, seg.iter().copied());
+    }
+
+    /// Insert `seg` into the tile-part header (between the SOT segment and
+    /// SOD) and bump Psot accordingly.
+    fn insert_tile_part_header(d: &mut Vec<u8>, seg: &[u8]) {
+        let sot = d.windows(2).position(|w| w == SOT.to_be_bytes()).unwrap();
+        let sod = d.windows(2).position(|w| w == SOD.to_be_bytes()).unwrap();
+        d.splice(sod..sod, seg.iter().copied());
+        let psot_off = sot + 6; // marker(2) + Lsot(2) + Isot(2)
+        let psot = u32be(d, psot_off) + seg.len() as u32;
+        d[psot_off..psot_off + 4].copy_from_slice(&psot.to_be_bytes());
+    }
+
+    #[test]
+    fn parses_rgn_marker() {
+        let mut d = minimal_codestream();
+        // RGN: Lrgn=5, Crgn=0, Srgn=0 (maxshift), SPrgn=3
+        insert_main_header(&mut d, &[0xff, 0x5e, 0x00, 0x05, 0x00, 0x00, 0x03]);
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].roishift, 3);
+    }
+
+    #[test]
+    fn rejects_short_rgn() {
+        let mut d = minimal_codestream();
+        insert_main_header(&mut d, &[0xff, 0x5e, 0x00, 0x04, 0x00, 0x00]); // payload 2 < 3
+        assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn rejects_rgn_bad_component() {
+        let mut d = minimal_codestream();
+        // Crgn=1 with Csiz=1 → out of range
+        insert_main_header(&mut d, &[0xff, 0x5e, 0x00, 0x05, 0x01, 0x00, 0x03]);
+        assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn rejects_rgn_bad_style() {
+        let mut d = minimal_codestream();
+        // Srgn=1 (only maxshift = 0 defined)
+        insert_main_header(&mut d, &[0xff, 0x5e, 0x00, 0x05, 0x00, 0x01, 0x03]);
+        assert!(parse(&d).is_err());
+    }
+
+    #[test]
+    fn rejects_ht_codeblocks() {
+        let mut d = minimal_codestream();
+        let pos = d.windows(2).position(|w| w == COD.to_be_bytes()).unwrap();
+        let lcod = u16be(&d, pos + 2) as usize;
+        let cblksty = pos + 2 + lcod - 2; // SPcod: … cbw, cbh, cblksty, transform
+        for sty in [0x40u8, 0x80, 0x41] {
+            d[cblksty] = sty; // HT / HTMIXED / HT|LAZY
+            let r = parse(&d);
+            assert!(r.is_err(), "cblksty {sty:#04x} must be rejected");
+        }
+        d[cblksty] = 0x01; // plain LAZY stays accepted
+        assert!(parse(&d).is_ok());
+    }
+
+    #[test]
+    fn skips_cap_and_cpf_markers() {
+        let mut d = minimal_codestream();
+        insert_main_header(&mut d, &[0xff, 0x50, 0x00, 0x04, 0x00, 0x00]); // CAP
+        insert_main_header(&mut d, &[0xff, 0x59, 0x00, 0x04, 0x00, 0x00]); // CPF
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tile_parts.len(), 1);
+    }
+
+    #[test]
+    fn tile_part_header_applies_rgn_and_skips_plt() {
+        let mut d = minimal_codestream();
+        // PLT (informational) + RGN (roishift 6) in the tile-part header
+        insert_tile_part_header(&mut d, &[0xff, 0x58, 0x00, 0x03, 0x00]);
+        insert_tile_part_header(&mut d, &[0xff, 0x5e, 0x00, 0x05, 0x00, 0x00, 0x06]);
+        let cs = parse(&d).unwrap();
+        assert_eq!(cs.tccps[0].roishift, 6);
+        assert_eq!(cs.tile_parts.len(), 1);
+        assert_eq!(cs.tile_parts[0].1, vec![0x00]);
+    }
+
+    #[test]
+    fn rejects_ppt_in_tile_part() {
+        let mut d = minimal_codestream();
+        insert_tile_part_header(&mut d, &[0xff, 0x61, 0x00, 0x04, 0x00, 0x00]);
         assert!(parse(&d).is_err());
     }
 

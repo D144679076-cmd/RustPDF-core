@@ -6,10 +6,14 @@
 //! arithmetic decoders (`mqc`), Tier-1 bit-plane passes (`t1`, with LUTs in
 //! `t1_luts`), and the reversible 5-3 wavelet (`wavelet`).
 //!
-//! Scope decisions (deliberate, logged per plan §1.5):
+//! Scope decisions (deliberate, logged per plan §1.5 / Phase F):
 //! - 5-3 reversible wavelet only (9-7 rejected at the QCD/COD markers);
-//! - no ROI (`RGN` warned and ignored), no precinct partitions (rejected);
-//! - all five progression orders supported on the single-precinct grid;
+//! - ROI supported: `RGN` sets a per-component maxshift, Tier-1 decodes the
+//!   shifted bit planes and [`roi_unshift`] restores magnitudes;
+//! - full precinct partitions (`pw × ph` per resolution) with per-precinct
+//!   tag trees; all five progression orders, including the position-based
+//!   tile-grid walks of RPCL/PCRL/CPRL;
+//! - HTJ2K (Part 15) code-blocks detected and rejected as typed error;
 //! - inverse RCT (reversible multi-component transform) applied for 3
 //!   equally-sized components when MCT is signalled.
 //!
@@ -206,12 +210,21 @@ fn decode_tile(
         geoms.push(packets::build_geometry(ccx0, ccy0, ccx1, ccy1, tccp)?);
     }
 
-    // Tier-2 over the concatenated tile-part data
+    // Tier-2 over the concatenated tile-part data (progression orders need
+    // the component subsampling + tile extent for RPCL/PCRL/CPRL)
+    let subs_x: Vec<u32> = cs.comps.iter().map(|c| c.xr.max(1)).collect();
+    let subs_y: Vec<u32> = cs.comps.iter().map(|c| c.yr.max(1)).collect();
+    let pos_ctx = packets::PositionCtx {
+        subs_x: &subs_x,
+        subs_y: &subs_y,
+        tile: (tcx0, tcy0, tcx1, tcy1),
+    };
     packets::read_packets(
         &mut geoms,
         data,
         &cs.tccps,
         numres_all,
+        &pos_ctx,
         cs.csty_sop,
         cs.csty_eph,
     )?;
@@ -263,63 +276,77 @@ fn decode_tile(
                 } else {
                     wavelet::stepsize(comp.prec as u32, tccp, ss_idx)
                 };
-                for cblk in band.cblks.iter() {
-                    let w = (cblk.x1 - cblk.x0).max(0) as usize;
-                    let h = (cblk.y1 - cblk.y0).max(0) as usize;
-                    if w == 0 || h == 0 || cblk.segs.is_empty() {
-                        continue;
-                    }
-                    // gather non-empty segments as T1 input
-                    let segs: Vec<Seg> = cblk
-                        .segs
-                        .iter()
-                        .filter(|s| !s.data.is_empty())
-                        .map(|s| Seg {
-                            data: &s.data,
-                            numpasses: s.numpasses,
-                        })
-                        .collect();
-                    if segs.is_empty() {
-                        continue;
-                    }
-                    let flags_len = (w + 2) * (h + 2);
-                    let mut cblk_data = vec![0i32; w * h];
-                    let mut cblk_flags = vec![0u16; flags_len];
-                    let mut dec = T1::new(w, h, &mut cblk_data, &mut cblk_flags);
-                    dec.decode_cblk(&segs, band.bandno as usize, cblk.numbps, tccp.cblk_sty);
-                    let (cblk_data, _flags) = dec.into_parts();
+                for prec in band.precincts.iter() {
+                    for cblk in prec.cblks.iter() {
+                        let w = (cblk.x1 - cblk.x0).max(0) as usize;
+                        let h = (cblk.y1 - cblk.y0).max(0) as usize;
+                        if w == 0 || h == 0 || cblk.segs.is_empty() {
+                            continue;
+                        }
+                        // gather non-empty segments as T1 input
+                        let segs: Vec<Seg> = cblk
+                            .segs
+                            .iter()
+                            .filter(|s| !s.data.is_empty())
+                            .map(|s| Seg {
+                                data: &s.data,
+                                numpasses: s.numpasses,
+                            })
+                            .collect();
+                        if segs.is_empty() {
+                            continue;
+                        }
+                        let flags_len = (w + 2) * (h + 2);
+                        let mut cblk_data = vec![0i32; w * h];
+                        let mut cblk_flags = vec![0u16; flags_len];
+                        let mut dec = T1::new(w, h, &mut cblk_data, &mut cblk_flags);
+                        dec.decode_cblk(
+                            &segs,
+                            band.bandno as usize,
+                            cblk.numbps,
+                            tccp.cblk_sty,
+                            tccp.roishift,
+                        )?;
+                        let (cblk_data, _flags) = dec.into_parts();
 
-                    // position in the tile buffer (t1_decode_cblks)
-                    let mut x = cblk.x0 - band.x0;
-                    let mut y = cblk.y0 - band.y0;
-                    if band.bandno & 1 != 0 {
-                        x += pres_w;
-                    }
-                    if band.bandno & 2 != 0 {
-                        y += pres_h;
-                    }
-                    // band coords are in the resolution space; convert to
-                    // tile-buffer offsets: tile buffer is indexed from the
-                    // tile-comp origin, band coords from their own origin —
-                    // the relative offsets already line up per tcd.c.
-                    for j in 0..h {
-                        for i in 0..w {
-                            let tx_ = (x as usize) + i;
-                            let ty_ = (y as usize) + j;
-                            if tx_ < tile_w && ty_ < tile_h {
-                                if reversible {
-                                    // reversible: tmp / 2 (C truncation)
-                                    tile_buf[ty_ * tile_w + tx_] = cblk_data[j * w + i] / 2;
-                                } else {
-                                    // irreversible: dequantize (fixed-point
-                                    // T1 magnitudes carry a ×2 factor)
-                                    tile_buf_f.as_mut().unwrap()[ty_ * tile_w + tx_] =
-                                        cblk_data[j * w + i] as f32 * step / 2.0;
+                        // ROI maxshift inverse (OpenJPEG t1.c): after Tier-1,
+                        // before the reversible /2 (or dequantize) copy below
+                        if tccp.roishift != 0 {
+                            roi_unshift(cblk_data, tccp.roishift);
+                        }
+
+                        // position in the tile buffer (t1_decode_cblks)
+                        let mut x = cblk.x0 - band.x0;
+                        let mut y = cblk.y0 - band.y0;
+                        if band.bandno & 1 != 0 {
+                            x += pres_w;
+                        }
+                        if band.bandno & 2 != 0 {
+                            y += pres_h;
+                        }
+                        // band coords are in the resolution space; convert to
+                        // tile-buffer offsets: tile buffer is indexed from the
+                        // tile-comp origin, band coords from their own origin —
+                        // the relative offsets already line up per tcd.c.
+                        for j in 0..h {
+                            for i in 0..w {
+                                let tx_ = (x as usize) + i;
+                                let ty_ = (y as usize) + j;
+                                if tx_ < tile_w && ty_ < tile_h {
+                                    if reversible {
+                                        // reversible: tmp / 2 (C truncation)
+                                        tile_buf[ty_ * tile_w + tx_] = cblk_data[j * w + i] / 2;
+                                    } else {
+                                        // irreversible: dequantize (fixed-point
+                                        // T1 magnitudes carry a ×2 factor)
+                                        tile_buf_f.as_mut().unwrap()[ty_ * tile_w + tx_] =
+                                            cblk_data[j * w + i] as f32 * step / 2.0;
+                                    }
                                 }
                             }
                         }
                     }
-                }
+                } // for prec
             }
         }
 
@@ -423,6 +450,28 @@ fn decode_tile(
     Ok(())
 }
 
+/// Inverse maxshift for ROI code blocks (OpenJPEG `t1.c`): coefficients
+/// whose magnitude reached `2^roishift` during decoding were encoded one or
+/// more bit-planes high — scale them back down, preserving sign. Applied
+/// after Tier-1 and before the reversible `/2` (or the dequantize) into the
+/// tile buffer; `roishift >= 31` zeroes the block (never reached after the
+/// `decode_cblk` guard, kept for symmetry with `t1.c`).
+fn roi_unshift(data: &mut [i32], roishift: u32) {
+    if roishift >= 31 {
+        data.fill(0);
+        return;
+    }
+    let thresh = (1u32 << roishift) as i64;
+    for v in data.iter_mut() {
+        // unsigned_abs: i32::MIN must not panic (R1)
+        let mag = v.unsigned_abs() as i64;
+        if mag >= thresh {
+            let mag = (mag >> roishift) as i32;
+            *v = if *v < 0 { -mag } else { mag };
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests (R5)
 // ---------------------------------------------------------------------------
@@ -493,5 +542,21 @@ mod tests {
         let mut d = minimal_codestream();
         d.truncate(d.len() - 4);
         assert!(decode(&d).is_err());
+    }
+
+    #[test]
+    fn roi_unshift_scales_large_magnitudes_only() {
+        // roishift 3 → threshold 8: |v| >= 8 loses 3 bits, small values stay
+        let mut v = [0, 5, 8, -8, 100, -101];
+        roi_unshift(&mut v, 3);
+        assert_eq!(v, [0, 5, 1, -1, 12, -12]);
+        // roishift 0 → no-op (guarded by the caller, but stay safe)
+        let mut v = [42, -42];
+        roi_unshift(&mut v, 0);
+        assert_eq!(v, [42, -42]);
+        // >= 31 → zero block (t1.c), no shift overflow
+        let mut v = [i32::MIN, i32::MAX];
+        roi_unshift(&mut v, 31);
+        assert_eq!(v, [0, 0]);
     }
 }
