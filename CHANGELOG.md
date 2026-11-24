@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Page rendering of `/Rotate` 90 and 270** produced a wrongly sized (unswapped) canvas with the content clipped away; rotated pages now render display-oriented, including pages with a non-zero MediaBox origin (`tests/render_rotation.rs`, fixture `rotated-pages.pdf`). Text on such pages is now placed correctly too: glyph advances keep their sign/zero value (text running vertically or right-to-left no longer drifts), 180-degree text is rotated, and a non-zero MediaBox origin no longer shifts glyphs.
+
+### Added
+- WASM `WasmDocument::page_geometry(page_index)` returns `[x1, y1, x2, y2, rotate]` so hosts can map user-space coordinates (search bounds, text-edit blocks) onto the rotated render.
+
 ### Changed
 - **Text search is now available on the Free tier.** `search_document`, `search_page`, `search_document_regex`, `search_page_regex` (and the WASM `search_text` / `search_text_regex`, FFI and server equivalents) no longer require a Pro license. All other Pro/Enterprise gates are unchanged. Covered by `tests/search_free_tier.rs`, which runs without `cfg(test)` and without an activated license.
 

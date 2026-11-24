@@ -164,6 +164,33 @@ impl WasmDocument {
         Ok(vec![page.media_box.width(), page.media_box.height()])
     }
 
+    /// Returns the page geometry as `[x1, y1, x2, y2, rotate]`: the MediaBox in
+    /// PDF user space and the page `/Rotate` in degrees (0, 90, 180 or 270).
+    ///
+    /// Search bounds, text-edit blocks and annotation rects are expressed in user
+    /// space, so hosts need the origin and rotation to map them onto the rendered
+    /// (display-oriented) page image. [`page_size`] keeps returning the unrotated
+    /// MediaBox width/height.
+    pub fn page_geometry(&self, page_index: usize) -> Result<Vec<f64>, JsError> {
+        use crate::document::catalog::Catalog;
+        use crate::document::page::Page;
+        let catalog =
+            Catalog::from_document(&self.doc).map_err(|e| JsError::new(&e.to_string()))?;
+        let page_dict = catalog
+            .get_page_dict(&self.doc, page_index)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        let page =
+            Page::from_dict(&self.doc, &page_dict).map_err(|e| JsError::new(&e.to_string()))?;
+        let mb = page.media_box;
+        Ok(vec![
+            mb.x1,
+            mb.y1,
+            mb.x2,
+            mb.y2,
+            page.rotate.rem_euclid(360) as f64,
+        ])
+    }
+
     /// Returns a JSON array of annotations on the given page (0-based index).
     ///
     /// Each element: `{ subtype, rect: [x1,y1,x2,y2], color: [r,g,b], quad_points?: [...] }`.

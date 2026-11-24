@@ -833,7 +833,7 @@ impl ContentInterpreter {
                 let pre = self.text.get_render_matrix(&self.gfx.current.ctm);
                 self.text.advance_glyph(advance, is_space);
                 let post = self.text.get_render_matrix(&self.gfx.current.ctm);
-                let pixel_adv = (post.e - pre.e).abs();
+                let pixel_adv = post.e - pre.e;
                 let pixel_adv_y = post.f - pre.f;
 
                 // Count Unicode chars this CID maps to so we assign advances 1:1.
@@ -897,7 +897,7 @@ impl ContentInterpreter {
                 let pre = self.text.get_render_matrix(&self.gfx.current.ctm);
                 self.text.advance_glyph(advance, is_space);
                 let post = self.text.get_render_matrix(&self.gfx.current.ctm);
-                char_advances.push((post.e - pre.e).abs());
+                char_advances.push(post.e - pre.e);
                 char_advances_y.push(post.f - pre.f);
             }
         }

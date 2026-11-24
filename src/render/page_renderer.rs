@@ -479,7 +479,7 @@ impl<'doc> OutputDevice for PageRenderer<'doc> {
         } else {
             (1.0_f32, 0.0_f32)
         };
-        let has_rotation = sin_t.abs() > 0.01;
+        let has_rotation = sin_t.abs() > 0.01 || cos_t < 0.0;
         // Synthetic-italic (or any sheared `Tm`): the normalized `c` term is the
         // horizontal shift per unit height above the baseline. Honoured only in the
         // non-rotated path (rotation already routes through an affine blit).
@@ -686,12 +686,10 @@ impl<'doc> OutputDevice for PageRenderer<'doc> {
                 let advance_x = if let Some(adv) = glyph_advance {
                     // Prefer the PDF /W array advance (accurate per-char width from the
                     // document) over fontdue's glyph metrics, which may differ for CFF fonts.
+                    // The advance is signed device-space motion: 0 for text running
+                    // vertically (page /Rotate 90/270) and negative for 180.
                     if let Some(&pdf_adv) = span.char_advances.get(i) {
-                        if pdf_adv > 0.0 {
-                            pdf_adv as f32
-                        } else {
-                            adv
-                        }
+                        pdf_adv as f32
                     } else {
                         adv
                     }
@@ -1662,6 +1660,50 @@ impl<'doc> PageRenderer<'doc> {
 // Public rendering API
 // ---------------------------------------------------------------------------
 
+/// Matrix mapping PDF user space to full-page display pixels for the page's
+/// `/Rotate` (clockwise, multiples of 90) and MediaBox origin.
+///
+/// Rotation 0 reproduces the plain flip `[s 0 0 -s -x1*s y2*s]`; 90 and 270
+/// swap the output width and height.
+pub(crate) fn page_display_matrix(page: &Page, scale: f64) -> Matrix {
+    let mb = page.media_box;
+    let s = scale;
+    match page.rotate.rem_euclid(360) {
+        90 => Matrix {
+            a: 0.0,
+            b: s,
+            c: s,
+            d: 0.0,
+            e: -mb.y1 * s,
+            f: -mb.x1 * s,
+        },
+        180 => Matrix {
+            a: -s,
+            b: 0.0,
+            c: 0.0,
+            d: s,
+            e: mb.x2 * s,
+            f: -mb.y1 * s,
+        },
+        270 => Matrix {
+            a: 0.0,
+            b: -s,
+            c: -s,
+            d: 0.0,
+            e: mb.y2 * s,
+            f: mb.x2 * s,
+        },
+        _ => Matrix {
+            a: s,
+            b: 0.0,
+            c: 0.0,
+            d: -s,
+            e: -mb.x1 * s,
+            f: mb.y2 * s,
+        },
+    }
+}
+
 /// Render a rectangular tile of a PDF page to an RGBA pixel buffer.
 ///
 /// `tile` specifies the region in PDF user-space (points).  Only content
@@ -1684,54 +1726,64 @@ pub fn render_tile(
     //       tile=[{:.1},{:.1},{:.1}×{:.1}] scale={:.4}", mb.x1, mb.y1, mb.x2, mb.y2,
     //       tile.x, tile.y, tile.width, tile.height, scale);
 
-    let (origin, tile_w_px, tile_h_px) = tile.to_pixel_space(page_h_pts, scale);
-
-    let canvas = PixmapBuffer::new_tile(tile_w_px, tile_h_px, origin)?;
-
-    // Build initial CTM: PDF user-space → tile-local pixel space.
-    // Base (no rotation): [scale, 0, 0, -scale, -tile.x * scale, (tile.y + tile.h) * scale]
-    // Page /Rotate is pre-multiplied so the correct content orientation is always rendered.
-    let base_ctm = Matrix {
-        a: scale as f64,
-        b: 0.0,
-        c: 0.0,
-        d: -(scale as f64),
-        e: -(tile.x * scale as f64),
-        f: (tile.y + tile.height) * scale as f64,
-    };
-
-    // Page rotation matrix (PDF spec §8.4.4, Table 10): maps rotated user space to
-    // unrotated user space before the base CTM is applied.
-    let pw = page.width(); // effective width after rotation
-    let ph = page.height(); // effective height after rotation
-    let rot_matrix = match page.rotate.rem_euclid(360) {
-        90 => Matrix {
-            a: 0.0,
-            b: 1.0,
-            c: -1.0,
-            d: 0.0,
-            e: 0.0,
-            f: pw,
-        },
-        180 => Matrix {
-            a: -1.0,
+    let rotate = page.rotate.rem_euclid(360);
+    let (origin, tile_w_px, tile_h_px, initial_ctm) = if matches!(rotate, 90 | 180 | 270) {
+        // Rotated page: map user space -> display pixels with the full-page
+        // matrix, then crop to the device bounding box of the tile.
+        let m = page_display_matrix(page, scale as f64);
+        let corners = [
+            (tile.x, tile.y),
+            (tile.x + tile.width, tile.y),
+            (tile.x, tile.y + tile.height),
+            (tile.x + tile.width, tile.y + tile.height),
+        ];
+        let (mut min_x, mut min_y) = (f64::MAX, f64::MAX);
+        let (mut max_x, mut max_y) = (f64::MIN, f64::MIN);
+        for (x, y) in corners {
+            let dx = m.a * x + m.c * y + m.e;
+            let dy = m.b * x + m.d * y + m.f;
+            min_x = min_x.min(dx);
+            min_y = min_y.min(dy);
+            max_x = max_x.max(dx);
+            max_y = max_y.max(dy);
+        }
+        let ox = min_x.round().max(0.0);
+        let oy = min_y.round().max(0.0);
+        let w = ((max_x - ox).round() as u32).max(1);
+        let h = ((max_y - oy).round() as u32).max(1);
+        let mut ctm = m;
+        ctm.e -= ox;
+        ctm.f -= oy;
+        (
+            super::canvas::TileOrigin {
+                x: ox as u32,
+                y: oy as u32,
+            },
+            w,
+            h,
+            ctm,
+        )
+    } else {
+        // Tile origin is expressed relative to the MediaBox lower-left corner, so a
+        // full-page render of a page with a non-zero MediaBox origin has origin (0, 0).
+        let rel = TileRect {
+            x: tile.x - mb.x1,
+            y: tile.y - mb.y1,
+            ..tile
+        };
+        let (origin, w, h) = rel.to_pixel_space(page_h_pts, scale);
+        // Unrotated: PDF user-space -> tile-local pixel space.
+        let ctm = Matrix {
+            a: scale as f64,
             b: 0.0,
             c: 0.0,
-            d: -1.0,
-            e: pw,
-            f: ph,
-        },
-        270 => Matrix {
-            a: 0.0,
-            b: -1.0,
-            c: 1.0,
-            d: 0.0,
-            e: ph,
-            f: 0.0,
-        },
-        _ => Matrix::identity(),
+            d: -(scale as f64),
+            e: -(tile.x * scale as f64),
+            f: (tile.y + tile.height) * scale as f64,
+        };
+        (origin, w, h, ctm)
     };
-    let initial_ctm = rot_matrix.concat(&base_ctm);
+    let canvas = PixmapBuffer::new_tile(tile_w_px, tile_h_px, origin)?;
 
     let resources_raw = Arc::new(page.resources.raw.clone());
     let mut renderer = PageRenderer::new(canvas, scale, doc, Arc::clone(&resources_raw));
