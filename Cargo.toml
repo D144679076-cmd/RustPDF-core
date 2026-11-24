@@ -1,6 +1,6 @@
 [package]
 name = "pdf-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.87"
 description = "WASM-ready PDF engine in Rust: parse, render, edit, forms, PAdES signatures, PDF/A and PDF/UA"
