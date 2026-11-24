@@ -7,6 +7,12 @@
 
 pub mod icc;
 pub mod pdfa;
+#[cfg(feature = "writer")]
+mod pdfa_font_metrics;
+#[cfg(feature = "writer")]
+mod pdfa_fonts;
+#[cfg(all(test, feature = "writer"))]
+mod pdfa_fonts_tests;
 pub mod ua;
 pub mod xmp;
 

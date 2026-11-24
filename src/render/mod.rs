@@ -21,7 +21,6 @@
 
 pub mod canvas;
 pub mod color;
-pub mod font_resolver;
 pub mod glyph_cache;
 pub mod image;
 pub mod page_renderer;
@@ -30,6 +29,7 @@ pub mod shading;
 pub mod shaping;
 pub mod tile;
 
+pub use crate::fonts::font_resolver;
 pub use canvas::PixmapBuffer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use font_resolver::DirectoryFontResolver;

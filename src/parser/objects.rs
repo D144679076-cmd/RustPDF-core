@@ -579,6 +579,17 @@ impl PdfDocument {
         }
     }
 
+    /// Byte offset of an uncompressed object in the original file, if known.
+    ///
+    /// Returns `None` for free, compressed (object-stream) and unknown ids.
+    /// Used to attach a file position to errors raised against an object.
+    pub fn object_offset(&self, id: u32) -> Option<usize> {
+        match self.xref.get(&id) {
+            Some(XRefEntry::InUse { offset, .. }) => Some(*offset as usize),
+            _ => None,
+        }
+    }
+
     /// Follow indirect references recursively until a non-Reference is reached.
     ///
     /// Handles chains of the form `A → B → C → value`.

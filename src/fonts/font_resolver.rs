@@ -131,7 +131,11 @@ pub const EMBEDDED_FONT_FAMILIES: &[&str] = &[
     "DejaVu Sans",
 ];
 
-fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'static [u8]> {
+/// Bundled bytes for a *known* family only (no catch-all fallback).
+///
+/// Returns `None` for unknown families and for `symbol`/`zapfdingbats`, which
+/// have no faithful bundled substitute.
+fn embedded_font_bytes_exact(family: &str, bold: bool, italic: bool) -> Option<&'static [u8]> {
     Some(match (family, bold, italic) {
         // Helvetica / Arial family → Liberation Sans
         ("helvetica" | "arial" | "liberationsans" | "helveticaneue" | "arialmt", false, false) => {
@@ -167,13 +171,37 @@ fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'stati
         ("courier" | "couriernew" | "liberationmono", false, true) => LIBERATION_MONO_ITALIC,
         ("courier" | "couriernew" | "liberationmono", true, true) => LIBERATION_MONO_BOLD_ITALIC,
 
-        // Symbol and ZapfDingbats — best-effort fallback with DejaVu Sans
-        ("symbol" | "zapfdingbats", _, _) => DEJAVU_SANS,
-
-        // Unknown family (e.g. CID names like "CIDFont+F1") — DejaVu Sans covers
-        // Latin Extended, Vietnamese, Greek, and Cyrillic as a Unicode fallback.
-        _ => DEJAVU_SANS,
+        _ => return None,
     })
+}
+
+fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'static [u8]> {
+    if let Some(b) = embedded_font_bytes_exact(family, bold, italic) {
+        return Some(b);
+    }
+    // Symbol and ZapfDingbats — best-effort fallback with DejaVu Sans.
+    // Unknown family (e.g. CID names like "CIDFont+F1") — DejaVu Sans covers
+    // Latin Extended, Vietnamese, Greek, and Cyrillic as a Unicode fallback.
+    Some(DEJAVU_SANS)
+}
+
+/// Strict font lookup used where a wrong substitute is worse than none (PDF/A
+/// embedding): runtime-registered fonts first, then the bundled faces for a
+/// known family. Unlike [`EmbeddedFontResolver::resolve`] there is **no**
+/// DejaVu catch-all, and `Symbol`/`ZapfDingbats` are not served from bundled data.
+///
+/// `name` is a PDF `/BaseFont` (a `ABCDEF+` subset prefix is ignored).
+/// Returns `None` when no faithful program is available.
+pub fn resolve_strict(name: &str) -> Option<Vec<u8>> {
+    let name = match name.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
+        _ => name,
+    };
+    if let Some(data) = lookup_registered(name) {
+        return Some(data);
+    }
+    let (family, bold, italic) = normalize_font_name(name);
+    embedded_font_bytes_exact(&family, bold, italic).map(|b| b.to_vec())
 }
 
 // ─── Name normalisation helpers ───────────────────────────────────────────────

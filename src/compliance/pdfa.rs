@@ -8,6 +8,8 @@ use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
 
 #[cfg(feature = "writer")]
+use super::pdfa_fonts::embed_missing_fonts;
+#[cfg(feature = "writer")]
 use crate::editor::PdfEditor;
 
 // Standard 14 PDF fonts exempt from embedding requirements (ISO 32000-1 §9.6.2.2).
@@ -88,9 +90,9 @@ pub fn validate_pdfa_3b(doc: &PdfDocument) -> Result<Vec<PdfAViolation>> {
 
 /// Convert a PDF document to PDF/A-1b conformance in place.
 ///
-/// Adds sRGB output intent, XMP metadata, and removes JavaScript.
-/// Font embedding is logged as a warning but not performed automatically
-/// (requires external font data; see known limitations).
+/// Adds sRGB output intent, XMP metadata, removes JavaScript and embeds a
+/// font program for every unembedded font (see [`super::pdfa_fonts`]); fails
+/// with an error naming the font if no program can be resolved.
 /// Requires an Enterprise license.
 #[cfg(feature = "writer")]
 pub fn convert_to_pdfa_1b(editor: &mut PdfEditor) -> Result<()> {
@@ -105,7 +107,8 @@ pub fn convert_to_pdfa_1b(editor: &mut PdfEditor) -> Result<()> {
 
 /// Convert a PDF document to PDF/A-2b conformance in place.
 ///
-/// Adds sRGB output intent, XMP metadata, and removes JavaScript.
+/// Adds sRGB output intent, XMP metadata, removes JavaScript and embeds
+/// unembedded fonts, as for [`convert_to_pdfa_1b`].
 /// Requires an Enterprise license.
 #[cfg(feature = "writer")]
 pub fn convert_to_pdfa_2b(editor: &mut PdfEditor) -> Result<()> {
@@ -114,6 +117,7 @@ pub fn convert_to_pdfa_2b(editor: &mut PdfEditor) -> Result<()> {
     add_output_intents(editor)?;
     add_xmp_metadata(editor, 2, 'B')?;
     remove_javascript(editor)?;
+    embed_missing_fonts(editor)?;
     Ok(())
 }
 
@@ -511,20 +515,6 @@ fn remove_javascript(editor: &mut PdfEditor) -> Result<()> {
         root_dict.insert("Names".to_owned(), PdfObject::Dictionary(names_dict));
         editor.replace_object(root_id, PdfObject::Dictionary(root_dict));
     }
-    Ok(())
-}
-
-/// Font embedding stub.
-///
-/// Full font embedding requires external TTF/OTF data per font. This function
-/// logs a warning and returns Ok — callers should pre-validate with
-/// `validate_pdfa_1b` and manually embed fonts before converting.
-#[cfg(feature = "writer")]
-fn embed_missing_fonts(_editor: &mut PdfEditor) -> Result<()> {
-    log::warn!(
-        "pdf/a: automatic font embedding not implemented; \
-         pre-embed all fonts or validate for 6.2.2 violations first"
-    );
     Ok(())
 }
 
