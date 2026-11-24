@@ -10,7 +10,7 @@ fn ensure_pro_license() {
     let _ = activate(license); // ignore error if already activated
 }
 
-#[cfg(not(feature = "crypto"))]
+#[cfg(all(feature = "writer", not(feature = "crypto")))]
 fn ensure_pro_license() {}
 
 #[cfg(feature = "writer")]

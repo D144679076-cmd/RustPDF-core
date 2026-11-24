@@ -16,7 +16,9 @@
 //! interpreter keeps its raw-code fallback.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "cmaps")]
+use std::sync::{Mutex, OnceLock};
 
 use super::cmap::{bytes_to_u32, CMap};
 
@@ -222,6 +224,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "cmaps")]
     fn resolves_encoding_file_cid_lookup() {
         // GB-EUC-H: <A1A1> → CID 96, <21> → CID 814 (from its cidrange).
         let pcm = resolve("GB-EUC-H").expect("GB-EUC-H bundled");
@@ -234,6 +237,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cmaps")]
     fn unigb_ucs2_inverts_own_cid_map() {
         // UniGB-UCS2-H codes are Unicode: <3127> → CID 734 (own cidchar),
         // plus the full UniGB-X base (e.g. U+0391 → CID 525).
@@ -246,6 +250,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cmaps")]
     fn collection_ucs2_maps_cid_to_unicode() {
         // Adobe-GB1-UCS2: bfrange <0001> <005f> <0020> → CID 1..0x5f map to
         // U+0020..U+007E; bfchar <0063> → U+00B7.
@@ -256,6 +261,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cmaps")]
     fn usecmap_chain_via_intermediate() {
         // GBK2K-V → GBK2K-H → GBK-X: chain depth 2 resolves.
         let pcm = resolve("GBK2K-V").expect("bundled");

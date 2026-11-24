@@ -11,6 +11,7 @@
 //! - [`parser`] — PDF tokenization, object parsing, and document loading.
 //! - [`document`] — Document structure: catalog, pages, metadata, outlines.
 //! - [`error`] — Shared error types used across the crate.
+#![cfg_attr(feature = "mobile", allow(unpredictable_function_pointer_comparisons))]
 
 pub mod compliance;
 pub mod content;
@@ -46,6 +47,8 @@ pub mod writer;
 
 // uniffi scaffolding initialisation — enables `uniffi-bindgen generate` to
 // produce Swift/Kotlin wrappers from the compiled native library.
+// The scaffolding macro (uniffi 0.25) compares fn pointers, which newer rustc flags;
+// the crate-level `cfg_attr` allow below silences that macro-generated lint.
 #[cfg(all(feature = "mobile", not(target_arch = "wasm32")))]
 uniffi::setup_scaffolding!("pdf_core");
 

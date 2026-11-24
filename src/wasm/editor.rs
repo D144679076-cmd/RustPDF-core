@@ -2084,7 +2084,7 @@ fn parse_encryption_options(
     }
     if let Some(alg) = json_str_field(json, "algorithm")? {
         opts.algorithm = WriteAlgorithm::from_name(&alg).ok_or_else(|| {
-            crate::error::PdfError::invalid_structure(&format!(
+            crate::error::PdfError::invalid_structure(format!(
                 "unknown algorithm '{alg}': expected aes256, aes128, or rc4"
             ))
         })?;

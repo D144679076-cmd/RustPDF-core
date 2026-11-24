@@ -75,12 +75,14 @@ impl CMap {
     }
 
     /// Snapshot of the code space ranges (public fields).
+    #[cfg(feature = "cmaps")]
     pub(crate) fn code_spaces_snapshot(&self) -> Vec<CodeSpaceRange> {
         self.code_spaces.clone()
     }
 
     /// Replace the code space ranges (used when the requested CMap's own
     /// ranges must win over inherited `usecmap` base ranges).
+    #[cfg(feature = "cmaps")]
     pub(crate) fn set_code_spaces(&mut self, spaces: Vec<CodeSpaceRange>) {
         self.code_spaces = spaces;
     }
@@ -88,6 +90,7 @@ impl CMap {
     /// Merge another CMap's entries into this one: later calls win for
     /// char/cid/registry/ordering entries (merge base CMaps first so the
     /// requested CMap's own entries override its `usecmap` bases).
+    #[cfg(feature = "cmaps")]
     pub(crate) fn extend_from(&mut self, src: &CMap) {
         for (&code, uni) in &src.char_map {
             self.char_map.insert(code, uni.clone());
@@ -109,17 +112,20 @@ impl CMap {
 
     /// Iterate the CID map (code → CID entries). Used by `predefined` for
     /// `Uni*-UCS2` inversion and encoding-file chaining.
+    #[cfg(feature = "cmaps")]
     pub(crate) fn cid_map_entries(&self) -> impl Iterator<Item = (&u32, &u32)> {
         self.cid_map.iter()
     }
 
     /// Number of entries in the CID map.
+    #[cfg(feature = "cmaps")]
     pub(crate) fn cid_map_len(&self) -> usize {
         self.cid_map.len()
     }
 
     /// Clone the char map as a CID → Unicode table (collection `-UCS2` CMaps
     /// map CIDs to Unicode directly through `bfchar`/`bfrange`).
+    #[cfg(feature = "cmaps")]
     pub(crate) fn cid_to_unicode_snapshot(&self) -> HashMap<u32, String> {
         self.char_map.clone()
     }
