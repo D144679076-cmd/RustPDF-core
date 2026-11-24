@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Text search is now available on the Free tier.** `search_document`, `search_page`, `search_document_regex`, `search_page_regex` (and the WASM `search_text` / `search_text_regex`, FFI and server equivalents) no longer require a Pro license. All other Pro/Enterprise gates are unchanged. Covered by `tests/search_free_tier.rs`, which runs without `cfg(test)` and without an activated license.
+
 ## [0.3.0] — 2026-11-24
 
 First crates.io-ready release (`.doc/publish-readiness-2026-11-24.md`). All entries below this heading (pre-existing feature work since 0.2.0) ship in 0.3.0.

@@ -30,8 +30,6 @@ pub fn search_document(
     query: &str,
     case_sensitive: bool,
 ) -> Result<Vec<SearchResult>> {
-    #[cfg(feature = "crypto")]
-    crate::license::require(crate::license::Tier::Pro, "search_document")?;
     if query.is_empty() {
         return Ok(Vec::new());
     }
@@ -58,8 +56,6 @@ pub fn search_page(
     query: &str,
     case_sensitive: bool,
 ) -> Result<Vec<SearchResult>> {
-    #[cfg(feature = "crypto")]
-    crate::license::require(crate::license::Tier::Pro, "search_page")?;
     if query.is_empty() {
         return Ok(Vec::new());
     }
@@ -151,13 +147,13 @@ pub fn search_page(
 }
 
 // ---------------------------------------------------------------------------
-// Regex search (Pro tier, requires `search` feature)
+// Regex search (Free tier, requires `search` feature)
 // ---------------------------------------------------------------------------
 
 /// Search every page of `doc` for matches of the regex `pattern`.
 ///
 /// Returns one [`SearchResult`] per match in page order. Requires the `search`
-/// feature and a Pro-tier license. Returns an error when `pattern` is not a
+/// feature (available on every license tier). Returns an error when `pattern` is not a
 /// valid regex.
 #[cfg(feature = "search")]
 pub fn search_document_regex(
@@ -165,8 +161,6 @@ pub fn search_document_regex(
     pattern: &str,
     case_sensitive: bool,
 ) -> crate::error::Result<Vec<SearchResult>> {
-    #[cfg(feature = "crypto")]
-    crate::license::require(crate::license::Tier::Pro, "regex_search")?;
     use regex::RegexBuilder;
     let re = RegexBuilder::new(pattern)
         .case_insensitive(!case_sensitive)
@@ -187,7 +181,7 @@ pub fn search_document_regex(
 
 /// Search a single page (0-based `page_index`) for matches of the regex `pattern`.
 ///
-/// Requires the `search` feature and a Pro-tier license. Returns an error when
+/// Requires the `search` feature (available on every license tier). Returns an error when
 /// `pattern` is not a valid regex.
 #[cfg(feature = "search")]
 pub fn search_page_regex(
@@ -196,8 +190,6 @@ pub fn search_page_regex(
     pattern: &str,
     case_sensitive: bool,
 ) -> crate::error::Result<Vec<SearchResult>> {
-    #[cfg(feature = "crypto")]
-    crate::license::require(crate::license::Tier::Pro, "regex_search")?;
     use regex::RegexBuilder;
     let re = RegexBuilder::new(pattern)
         .case_insensitive(!case_sensitive)

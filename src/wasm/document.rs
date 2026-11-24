@@ -364,7 +364,7 @@ impl WasmDocument {
     /// Search all pages for matches of the regex `pattern`.
     ///
     /// Returns a JSON array identical in shape to [`search_text`]: each element
-    /// has `page_index`, `text`, and `bounds`. Requires a Pro-tier license.
+    /// has `page_index`, `text`, and `bounds`. Available on every license tier.
     /// Returns an error when `pattern` is an invalid regex.
     #[cfg(feature = "search")]
     pub fn search_text_regex(
