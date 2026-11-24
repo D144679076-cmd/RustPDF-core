@@ -87,7 +87,7 @@ impl TextExtractor {
         // Cluster spans into lines.
         let mut line_groups: Vec<Vec<TextSpan>> = Vec::new();
         for span in spans {
-            let threshold = span.font_size * 0.5;
+            let threshold = page_font_size(&span) * 0.5;
             let placed = line_groups.iter_mut().find(|g| {
                 let baseline = g[0].y;
                 (span.y - baseline).abs() <= threshold
@@ -186,6 +186,17 @@ impl Default for TextExtractor {
     }
 }
 
+/// Page-space font size of a span (Tf x Tm x CTM), falling back to the raw Tf
+/// size when the render matrix gave none. Line/word clustering thresholds must
+/// be in the same space as the span's x/y.
+fn page_font_size(span: &TextSpan) -> f64 {
+    if span.font_size_px.is_finite() && span.font_size_px > 0.0 {
+        span.font_size_px
+    } else {
+        span.font_size
+    }
+}
+
 /// Build a `TextLine` from a left-to-right sorted slice of spans.
 ///
 /// Consecutive spans are merged into the same word when the gap between them
@@ -202,7 +213,7 @@ fn build_line(spans: Vec<TextSpan>) -> TextLine {
     let mut words: Vec<TextWord> = Vec::new();
 
     for span in &spans {
-        let gap_threshold = span.font_size * 0.3;
+        let gap_threshold = page_font_size(span) * 0.3;
         let merge = words.last().is_some_and(|prev: &TextWord| {
             let gap = span.x - (prev.x + prev.width);
             gap < gap_threshold

@@ -663,4 +663,30 @@ mod tests {
             assert!(h.bounds[2] >= h.bounds[0]);
         }
     }
+
+    #[test]
+    fn search_unit1_headline_rect_matches_visible_text() {
+        // Slide title: Tf 327.68 scaled by Tm to 30 pt. Words must be clustered
+        // by page-space size (not raw Tf) so "Macroeconomics" is its own word,
+        // and its rect must be ~30 pt tall and ~245 pt wide, at the title line.
+        let data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/Unit_1.pdf"
+        ))
+        .unwrap();
+        let doc = PdfDocument::parse(data).unwrap();
+        let r = search_page(&doc, 0, "Macroeconomics", true).unwrap();
+        let title = r
+            .iter()
+            .find(|h| (h.bounds[3] - h.bounds[1] - 30.0).abs() < 4.5)
+            .expect("title-sized hit");
+        let b = title.bounds;
+        assert!((b[2] - b[0] - 245.0).abs() < 10.0, "width {:?}", b);
+        assert!(b[1] > 560.0 && b[3] < 610.0, "y {:?}", b);
+        // Prefix of a word in the title line stays inside the word.
+        let sub = search_page(&doc, 0, "Macro", true).unwrap();
+        assert!(sub
+            .iter()
+            .any(|h| h.bounds[2] < b[2] - 50.0 && (h.bounds[0] - b[0]).abs() < 1e-6));
+    }
 }

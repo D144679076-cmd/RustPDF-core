@@ -778,6 +778,14 @@ impl ContentInterpreter {
             &font_widths,
             self.text.font_size,
         );
+        // `compute_text_width` works in text space (raw Tf size). Scale it by
+        // the Tm x CTM factor so the width is in the same page space as the
+        // span's x/y (e.g. Tf 327 with Tm 0.09 is a 30 pt run, not 327 pt).
+        let total_width = if self.text.font_size.abs() > f64::EPSILON && font_size_px > 0.0 {
+            total_width * (font_size_px / self.text.font_size.abs())
+        } else {
+            total_width
+        };
         let painted_as_type3 = type3_advances.is_some();
 
         // Advance text position using actual glyph widths, capturing pixel-space
