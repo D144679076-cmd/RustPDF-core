@@ -269,6 +269,40 @@ pub fn decode_iaid(
     }
 }
 
+/// Validate a combination operator field (7.4.1 / 7.4.3.1.1 / 7.4.5.1.1).
+///
+/// # Errors
+/// Operators outside `0..=3` (OR/AND/XOR/XNOR).
+pub fn check_combine_op(op: u8) -> Result<()> {
+    if op > 3 {
+        return Err(PdfError::filter_error(
+            0,
+            format!("JBIG2: operator {op} is not supported"),
+        ));
+    }
+    Ok(())
+}
+
+/// One pixel pair under a combination operator (reference
+/// `jbig2_image_compose`): 0 = OR (`dst | src`), 1 = AND (`dst & src`),
+/// 2 = XOR (`dst ^ src`), 3 = XNOR (`dst ^ ~src`).
+///
+/// Unlike the OR/XOR-only fast paths, AND and XNOR also write where `src`
+/// is 0, so callers must apply this to every pixel of the overlap — not
+/// only the set pixels of `src`.
+///
+/// `op` must already be validated with [`check_combine_op`]; any other
+/// value is treated as XNOR (never reached).
+#[inline]
+pub fn combine_bit(op: u8, dst: u8, src: u8) -> u8 {
+    match op {
+        0 => dst | src,
+        1 => dst & src,
+        2 => dst ^ src,
+        _ => dst ^ (src ^ 1), // 3 = XNOR
+    }
+}
+
 /// floor(log2(x)); 0 for x <= 1 (reference `log2` helper).
 pub fn log2(x: usize) -> u32 {
     if x <= 1 {

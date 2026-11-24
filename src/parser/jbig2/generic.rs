@@ -203,6 +203,11 @@ fn decode_bitmap_template0(
 /// (`template 0` requires 4, others 1). `decoder` and `cache` come from the
 /// caller's [`GenericContext`]; `window` is the raw coded-data window (used
 /// only when `mmr` is set).
+///
+/// `skip` is the HSKIP/USESKIP mask (6.6.5.1, Annex C.5): pixels with a set
+/// skip bit decode to 0 without consuming arithmetic-coded data, so the
+/// context-reuse and template-0 fast paths are disabled (jbig2dec likewise
+/// only selects them when `USESKIP` is off). `mmr` decoding ignores `skip`.
 #[allow(clippy::too_many_arguments)]
 pub fn decode_bitmap(
     mmr: bool,
@@ -214,6 +219,7 @@ pub fn decode_bitmap(
     decoder: &mut ArithmeticDecoder<'_>,
     cache: &mut super::dec::ContextCache,
     window: &[u8],
+    skip: Option<&Bitmap>,
 ) -> Result<Bitmap> {
     if width == 0 || height == 0 {
         return Ok(Vec::new());
@@ -228,9 +234,11 @@ pub fn decode_bitmap(
 
     let contexts = cache.get_contexts(ctx::GB);
 
-    // Fast path: standard template 0 without prediction.
+    // Fast path: standard template 0 without prediction (and without a
+    // skip mask — skipped pixels must not be decoded).
     if template_index == 0
         && !prediction
+        && skip.is_none()
         && at.len() == 4
         && at[0].x == 3
         && at[0].y == -1
@@ -306,7 +314,11 @@ pub fn decode_bitmap(
         for j in 0..w {
             let mut i0: i32;
             let mut j0: i32;
-            if j as i32 >= sbb_left && (j as i32) < sbb_right && i as i32 >= sbb_top {
+            if skip.is_none()
+                && j as i32 >= sbb_left
+                && (j as i32) < sbb_right
+                && i as i32 >= sbb_top
+            {
                 context_label = (context_label << 1) & reuse_mask;
                 for &(cx_off, cy_off, bit_mask) in &changing {
                     i0 = i as i32 + cy_off;
@@ -332,8 +344,16 @@ pub fn decode_bitmap(
                     shift -= 1;
                 }
             }
-            let pixel = decoder.read_bit(contexts, context_label as usize);
-            bitmap[i][j] = pixel as u8;
+            // 6.6.5.1 (skip): a skipped cell is 0 and consumes no coded
+            // data (jbig2dec `jbig2_image_get_pixel(SKIP, x, y)` → bit 0).
+            let skipped =
+                skip.is_some_and(|s| s.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0) != 0);
+            let pixel = if skipped {
+                0u8
+            } else {
+                decoder.read_bit(contexts, context_label as usize) as u8
+            };
+            bitmap[i][j] = pixel;
         }
     }
     Ok(bitmap)
