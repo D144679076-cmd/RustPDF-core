@@ -2,7 +2,36 @@
 name = "pdf-core"
 version = "0.2.0"
 edition = "2021"
-description = "A Rust-based PDF processing core library targeting WebAssembly"
+rust-version = "1.87"
+description = "WASM-ready PDF engine in Rust: parse, render, edit, forms, PAdES signatures, PDF/A and PDF/UA"
+license = "Elastic-2.0"
+repository = "https://github.com/D144679076-cmd/RustPDF-SDK"
+homepage = "https://github.com/D144679076-cmd/RustPDF-SDK"
+documentation = "https://docs.rs/pdf-core"
+readme = "README.md"
+keywords = ["pdf", "wasm", "pdf-editor", "digital-signature", "pdfa"]
+categories = ["parser-implementations", "encoding", "wasm", "text-processing"]
+# Publish only what the crate needs to build and run its unit tests. Integration
+# tests, snapshot fixtures (~90 MB), planning docs (.doc, phase) and the
+# prebuilt wasm `pkg/` are excluded to stay well under the 10 MB crates.io cap.
+include = [
+    "/src/**",
+    "/assets/**",
+    "/resources/cmaps/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/examples/*.rs",
+    "/benches/*.rs",
+    # Small fixtures that `src/` unit tests read via include_bytes!/CARGO_MANIFEST_DIR
+    # (the three multi-MB sample PDFs and ref/ renders are left out).
+    "/tests/fixtures/*.*",
+    "!/tests/fixtures/Unit_1.pdf",
+    "!/tests/fixtures/Group-3.pdf",
+    "!/tests/fixtures/Laspeyres_and_Paasche.pdf",
+]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -143,3 +172,11 @@ required-features = ["render"]
 [[example]]
 name = "generate_tagged_fixtures"
 required-features = ["ua"]
+
+[[example]]
+name = "generate_ocg_fixtures"
+required-features = ["writer"]
+
+[[example]]
+name = "generate_pdf2_fixtures"
+required-features = ["writer"]

@@ -130,9 +130,7 @@ pub fn shape(face_bytes: &[u8], text: &str) -> Option<ShapedRun> {
 mod tests {
     use super::*;
 
-    const NOTO_NASKH: &[u8] = include_bytes!(
-        "../../../commercial-fonts/noto/NotoNaskhArabic-hinted/NotoNaskhArabic-Regular.ttf"
-    );
+    const NOTO_NASKH: &[u8] = include_bytes!("../../assets/fonts/noto/NotoNaskhArabic-Regular.ttf");
 
     #[test]
     fn needs_shaping_scripts() {
