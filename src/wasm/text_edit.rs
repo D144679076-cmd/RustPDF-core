@@ -38,6 +38,8 @@ pub(crate) struct ActiveTextEdit {
     /// x and width are measured in text space, so they're multiplied by this to
     /// report page-space values consistent with the block's `x`/`width`.
     pub scale_x: f64,
+    /// Text→page vertical scale (`font_size_page / font_size`); sizes tile/box heights.
+    pub scale_y: f64,
     /// Source frame ids (for the host's commit/render calls).
     pub frame_ids: Vec<usize>,
     /// Substitute fonts embedded for the live preview, keyed by
@@ -244,6 +246,7 @@ impl WasmEditor {
             y: block.y,
             font_size: block.font_size,
             scale_x: block.scale_x,
+            scale_y: block.scale_y(),
             frame_ids: block.frame_ids.clone(),
             preview_fonts: std::collections::HashMap::new(),
             block_font_name: block.font_name.clone(),
@@ -480,15 +483,15 @@ impl WasmEditor {
         // font (so a bigger run grows the box) and matching the render tile's
         // ascent/descent factors. `descent` (0.30·fs) already covers the underline
         // depth (underline_offset 0.12·fs + thickness 0.05·fs ≈ 0.17·fs). Sizes are
-        // text-space; ×sx gives the visual page-space size (text matrices are ~uniform).
+        // text-space; ×scale_y gives the page-space height (Tf × vertical scale of Tm·CTM).
         let max_fs = a
             .engine
             .style_runs()
             .iter()
             .map(|r| r.style.font_size)
             .fold(a.font_size, f64::max);
-        let ascent = max_fs * 0.85 * sx;
-        let descent = max_fs * 0.30 * sx;
+        let ascent = max_fs * 0.85 * a.scale_y;
+        let descent = max_fs * 0.30 * a.scale_y;
         // Visual point size for the panel: text-space `font_size` × the vertical
         // text→page scale (≈ sx for the uniform matrices text uses). Lets the picker
         // show e.g. 24 even when the PDF uses `1 Tf` under a 24× text matrix.
@@ -1825,13 +1828,14 @@ fn blocks_to_json(blocks: &[crate::editor::EditBlock]) -> String {
         .map(|b| {
             let ids: Vec<String> = b.frame_ids.iter().map(|i| i.to_string()).collect();
             format!(
-                r#"{{"id":{},"text":{},"x":{},"y":{},"width":{},"font_size":{},"font_name":{},"display_font":{},"bold":{},"italic":{},"font_key":{},"composite":{},"frame_ids":[{}]}}"#,
+                r#"{{"id":{},"text":{},"x":{},"y":{},"width":{},"font_size":{},"font_size_page":{},"font_name":{},"display_font":{},"bold":{},"italic":{},"font_key":{},"composite":{},"frame_ids":[{}]}}"#,
                 b.id,
                 json_str(&b.text),
                 b.x,
                 b.y,
                 b.width,
                 b.font_size,
+                b.font_size_page,
                 json_str(&b.font_name),
                 json_str(&b.display_font),
                 b.bold,
@@ -1949,9 +1953,10 @@ impl WasmEditor {
         // A formatted block sizes from the largest run; an alignment shift moves
         // the tile so it still covers the (re-positioned) text.
         let box_fs = plan.as_ref().map(|p| p.max_size).unwrap_or(fs);
-        let ascent = box_fs * 0.85;
-        let descent = box_fs * 0.30;
-        let pad = (box_fs * 0.15).max(1.0);
+        let box_fs_page = box_fs * block.scale_y();
+        let ascent = box_fs_page * 0.85;
+        let descent = box_fs_page * 0.30;
+        let pad = (box_fs_page * 0.15).max(1.0);
         let align_dx = plan.as_ref().map(|p| p.align_dx_page).unwrap_or(0.0);
         // Width must stop at the last inked glyph: measuring the full edited text
         // (incl. trailing spaces) would push the tile/white-cover past the visible
@@ -2162,7 +2167,7 @@ impl WasmEditor {
 
         // Tile covers the FULL original block width so deleted/shortened text is
         // fully hidden when this crop is composited over the page bitmap.
-        let fs = block.font_size;
+        let fs = block.font_size_page;
         let ascent = fs * 0.85;
         let descent = fs * 0.30;
         let pad = (fs * 0.15).max(1.0);

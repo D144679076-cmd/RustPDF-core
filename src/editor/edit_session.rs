@@ -21,7 +21,7 @@ use crate::writer::streams::make_flate_stream;
 const MAX_XOBJECT_DEPTH: usize = 10;
 
 /// Raw extracted-frame tuple before resolution into an `EditableFrame`:
-/// `(stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode)`.
+/// `(stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode, font_size_page)`.
 type RawFrame = (
     usize,
     usize,
@@ -33,6 +33,7 @@ type RawFrame = (
     String,
     Matrix,
     i64,
+    f64,
 );
 
 /// A filled rectangle collected during the content-stream walk (candidate
@@ -121,6 +122,9 @@ pub struct EditableFrame {
     /// (e.g. a page-level `cm [0.75 …]` makes this 0.75). Without it, widths on
     /// scaled pages are too large and the edit box overruns the page.
     pub scale_x: f64,
+    /// Font size in page space: `font_size` times the vertical scale of
+    /// `tm · ctm`. Use this (not the raw `Tf` size) for on-page heights.
+    pub font_size_page: f64,
     /// The text matrix (`Tm`, *pre*-CTM) active at this show op.
     ///
     /// Unlike `x`/`y`/`scale_x` (which fold in the CTM), this is the raw text
@@ -282,7 +286,7 @@ pub fn build_edit_session(doc: &PdfDocument, page_index: usize) -> Result<EditSe
 
     let mut streams: Vec<OpStream> = vec![OpStream::new(OpStreamSource::PageContent, ops)];
 
-    // raw: (stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode)
+    // raw: (stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode, font_size_page)
     let mut raw: Vec<RawFrame> = Vec::new();
     let mut rects: Vec<FilledRect> = Vec::new();
     let mut gfx = GfxState::identity();
@@ -315,7 +319,19 @@ pub fn build_edit_session(doc: &PdfDocument, page_index: usize) -> Result<EditSe
         .map(
             |(
                 id,
-                (stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode),
+                (
+                    stream_idx,
+                    op_idx,
+                    text,
+                    x,
+                    y,
+                    font_size,
+                    scale_x,
+                    resource_key,
+                    tm,
+                    render_mode,
+                    font_size_page,
+                ),
             )| {
                 let font_name = resolve_font_name(doc, page_index, &resource_key);
                 EditableFrame {
@@ -329,6 +345,7 @@ pub fn build_edit_session(doc: &PdfDocument, page_index: usize) -> Result<EditSe
                     stream_idx,
                     stream_op_index: op_idx,
                     scale_x,
+                    font_size_page,
                     tm,
                     render_mode,
                 }
@@ -529,7 +546,7 @@ pub fn commit_edit_session(
 /// Walk `ops` collecting text frames; descend into Form XObjects via `Do`.
 ///
 /// `stream_idx` is the index of the current stream in `streams`.
-/// Raw output tuples: `(stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode)`.
+/// Raw output tuples: `(stream_idx, op_idx, text, x, y, font_size, scale_x, resource_key, tm, render_mode, font_size_page)`.
 #[allow(clippy::too_many_arguments)]
 fn extract_frames_recursive(
     ops: &[Operation],
@@ -554,7 +571,7 @@ fn extract_frames_recursive(
                 gfx.pending_rect = None;
             }
             "cm" if op.operands.len() == 6 => {
-                gfx.ctm = gfx.ctm.concat(&matrix_from_ops(&op.operands));
+                gfx.ctm = matrix_from_ops(&op.operands).concat(&gfx.ctm);
             }
 
             // ── Text render mode ─────────────────────────────────────────────
@@ -679,6 +696,7 @@ fn extract_frames_recursive(
                             gfx.resource_key.clone(),
                             gfx.tm,
                             gfx.render_mode,
+                            gfx.font_size * text_scale_y(&gfx.tm, &gfx.ctm),
                         ));
                     }
                 }
@@ -714,6 +732,7 @@ fn extract_frames_recursive(
                             gfx.resource_key.clone(),
                             gfx.tm,
                             gfx.render_mode,
+                            gfx.font_size * text_scale_y(&gfx.tm, &gfx.ctm),
                         ));
                     }
                 }
@@ -881,7 +900,7 @@ fn handle_do_xobject(
 
     let frames_before = frames.len();
     // Recurse with fresh text state but inherited (concatenated) CTM.
-    let inherited_ctm = gfx.ctm.concat(&xobj_matrix);
+    let inherited_ctm = xobj_matrix.concat(&gfx.ctm);
     let mut xobj_gfx = GfxState::with_ctm(inherited_ctm);
     let ops_clone = streams[new_stream_idx].ops.clone();
     extract_frames_recursive(
@@ -919,6 +938,13 @@ fn text_origin(tm: &Matrix, ctm: &Matrix) -> (f64, f64) {
 fn text_scale_x(tm: &Matrix, ctm: &Matrix) -> f64 {
     let m = tm.concat(ctm);
     (m.a * m.a + m.b * m.b).sqrt()
+}
+
+/// Vertical scale of the combined text→page transform `tm · ctm` (length of
+/// the transformed y-basis vector).
+fn text_scale_y(tm: &Matrix, ctm: &Matrix) -> f64 {
+    let m = tm.concat(ctm);
+    (m.c * m.c + m.d * m.d).sqrt()
 }
 
 fn matrix_from_ops(ops: &[PdfObject]) -> Matrix {
@@ -1071,7 +1097,7 @@ mod tests {
                     }
                 }
                 "cm" if op.operands.len() == 6 => {
-                    ctm = ctm.concat(&matrix_from_ops(&op.operands));
+                    ctm = matrix_from_ops(&op.operands).concat(&ctm);
                 }
                 "Tr" if op.operands.len() == 1 => {
                     render_mode = op_i64(&op.operands[0]);
@@ -1143,6 +1169,7 @@ mod tests {
                                 resource_key.clone(),
                                 tm,
                                 render_mode,
+                                font_size * text_scale_y(&tm, &ctm),
                             ));
                         }
                     }
@@ -1176,6 +1203,7 @@ mod tests {
                                 resource_key.clone(),
                                 tm,
                                 render_mode,
+                                font_size * text_scale_y(&tm, &ctm),
                             ));
                         }
                     }
@@ -1194,7 +1222,7 @@ mod tests {
         let ops = make_ops(stream);
         let frames = extract_raw_frames_no_doc(&ops);
         assert_eq!(frames.len(), 1);
-        let (_, _, text, x, y, fs, _sx, key, _, _) = &frames[0];
+        let (_, _, text, x, y, fs, _sx, key, _, _, _) = &frames[0];
         assert_eq!(text, "Hello");
         assert!((x - 72.0).abs() < 1e-6, "x={}", x);
         assert!((y - 700.0).abs() < 1e-6, "y={}", y);
@@ -1208,7 +1236,7 @@ mod tests {
         let ops = make_ops(stream);
         let frames = extract_raw_frames_no_doc(&ops);
         assert_eq!(frames.len(), 1);
-        let (_, _, _, x, y, _, _, _, _, _) = &frames[0];
+        let (_, _, _, x, y, _, _, _, _, _, _) = &frames[0];
         assert!((x - 110.0).abs() < 1e-6, "x={}", x);
         assert!((y - 220.0).abs() < 1e-6, "y={}", y);
     }
@@ -1219,7 +1247,7 @@ mod tests {
         let ops = make_ops(stream);
         let frames = extract_raw_frames_no_doc(&ops);
         assert_eq!(frames.len(), 1);
-        let (_, _, _, x, y, _, _, _, _, _) = &frames[0];
+        let (_, _, _, x, y, _, _, _, _, _, _) = &frames[0];
         assert!((x - 5.0).abs() < 1e-6, "x={}", x);
         assert!((y - 5.0).abs() < 1e-6, "y={}", y);
     }
@@ -1239,7 +1267,7 @@ mod tests {
         let ops = make_ops(stream);
         let frames = extract_raw_frames_no_doc(&ops);
         assert_eq!(frames.len(), 1);
-        let (_, _, _, x, y, _, _, _, _, _) = &frames[0];
+        let (_, _, _, x, y, _, _, _, _, _, _) = &frames[0];
         assert!((x - 10.0).abs() < 1e-6, "x={}", x);
         assert!((y - 680.0).abs() < 1e-6, "y={}", y);
     }
@@ -1250,8 +1278,8 @@ mod tests {
         let ops = make_ops(stream);
         let frames = extract_raw_frames_no_doc(&ops);
         assert_eq!(frames.len(), 2);
-        let (_, _, _, _, y0, _, _, _, _, _) = &frames[0];
-        let (_, _, _, _, y1, _, _, _, _, _) = &frames[1];
+        let (_, _, _, _, y0, _, _, _, _, _, _) = &frames[0];
+        let (_, _, _, _, y1, _, _, _, _, _, _) = &frames[1];
         assert!((y0 - 700.0).abs() < 1e-6, "y0={}", y0);
         assert!((y1 - 686.0).abs() < 1e-6, "y1={}", y1);
     }
@@ -1274,7 +1302,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(
-                |(id, (stream_idx, op_idx, t, px, py, fs, sx, rk, tm, rm))| EditableFrame {
+                |(id, (stream_idx, op_idx, t, px, py, fs, sx, rk, tm, rm, fsp))| EditableFrame {
                     id,
                     text: t,
                     x: px,
@@ -1285,6 +1313,7 @@ mod tests {
                     stream_idx,
                     stream_op_index: op_idx,
                     scale_x: sx,
+                    font_size_page: fsp,
                     tm,
                     render_mode: rm,
                 },
@@ -1379,7 +1408,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(
-                |(id, (stream_idx, op_idx, t, x, y, fs, sx, rk, tm, rm))| EditableFrame {
+                |(id, (stream_idx, op_idx, t, x, y, fs, sx, rk, tm, rm, fsp))| EditableFrame {
                     id,
                     text: t,
                     x,
@@ -1390,6 +1419,7 @@ mod tests {
                     stream_idx,
                     stream_op_index: op_idx,
                     scale_x: sx,
+                    font_size_page: fsp,
                     tm,
                     render_mode: rm,
                 },
@@ -1410,5 +1440,77 @@ mod tests {
         } else {
             panic!("expected String operand after TJ→Tj collapse");
         }
+    }
+
+    // ── CTM concatenation order (E2-1) ───────────────────────────────────────
+
+    /// Crafted single-page PDF with no xref table (recovered by body scan).
+    fn crafted_pdf(page_content: &str, xobj: Option<(&str, &str)>) -> PdfDocument {
+        let mut out = String::from("%PDF-1.4\n");
+        out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        let xres = if xobj.is_some() {
+            " /XObject << /X1 6 0 R >>"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >>{xres} >> >>\nendobj\n"
+        ));
+        out.push_str(&format!(
+            "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+            page_content.len(),
+            page_content
+        ));
+        out.push_str("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        if let Some((matrix, content)) = xobj {
+            out.push_str(&format!(
+                "6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 600 800] /Matrix {matrix} \
+                 /Resources << /Font << /F1 5 0 R >> >> /Length {} >>\nstream\n{content}\nendstream\nendobj\n",
+                content.len()
+            ));
+        }
+        out.push_str("trailer\n<< /Root 1 0 R /Size 7 >>\n");
+        PdfDocument::parse(out.into_bytes()).expect("crafted pdf must parse")
+    }
+
+    #[test]
+    fn nested_cm_concatenates_in_pdf_order() {
+        // Chromium/Skia preamble: flip, then scale+translate. Correct CTM maps
+        // text-space (x, y) to (0.75x + 36, 806 - 0.75y).
+        let content = ".24 0 0 -.24 0 842 cm 3.125 0 0 3.125 150 150 cm \
+                       BT /F1 19 Tf 1 0 0 -1 476 157 Tm (A) Tj ET";
+        let (ex, ey) = (0.75 * 476.0 + 36.0, 806.0 - 0.75 * 157.0);
+
+        // Real path (build_edit_session).
+        let doc = crafted_pdf(content, None);
+        let session = build_edit_session(&doc, 0).expect("session");
+        assert_eq!(session.frames.len(), 1);
+        let f = &session.frames[0];
+        assert!((f.x - ex).abs() < 1e-6, "x={} expected {}", f.x, ex);
+        assert!((f.y - ey).abs() < 1e-6, "y={} expected {}", f.y, ey);
+        assert!((f.scale_x - 0.75).abs() < 1e-9, "scale_x={}", f.scale_x);
+        assert!((f.x - 393.0).abs() < 1e-6 && (f.y - 688.25).abs() < 1e-6);
+
+        // Test-only copy must agree.
+        let frames = extract_raw_frames_no_doc(&make_ops(content.as_bytes()));
+        let (_, _, _, x, y, ..) = &frames[0];
+        assert!((x - ex).abs() < 1e-6 && (y - ey).abs() < 1e-6, "({x}, {y})");
+    }
+
+    #[test]
+    fn form_xobject_matrix_applied_before_ctm() {
+        // Page CTM = translate(10, 20); form /Matrix = scale 2. A form point p
+        // maps to 2p (form matrix first) then +translate: (2*5+10, 2*5+20).
+        let doc = crafted_pdf(
+            "q 1 0 0 1 10 20 cm /X1 Do Q",
+            Some(("[2 0 0 2 0 0]", "BT /F1 12 Tf 1 0 0 1 5 5 Tm (A) Tj ET")),
+        );
+        let session = build_edit_session(&doc, 0).expect("session");
+        assert_eq!(session.frames.len(), 1);
+        let f = &session.frames[0];
+        assert!((f.x - 20.0).abs() < 1e-6, "x={} y={}", f.x, f.y);
+        assert!((f.y - 30.0).abs() < 1e-6, "y={}", f.y);
     }
 }

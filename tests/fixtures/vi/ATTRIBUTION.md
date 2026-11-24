@@ -11,4 +11,4 @@ Both files are PDF renderings of Vietnamese Wikipedia articles, fetched on 2026-
 Text content: © Wikipedia contributors, licensed under CC BY-SA 4.0
 (https://creativecommons.org/licenses/by-sa/4.0/). Redistributed unmodified for testing; authorship
 is listed in each article's page history. Both contain real (non-image) Vietnamese text with embedded
-TrueType fonts and ToUnicode maps, 8 pages each.
+TrueType fonts and ToUnicode maps; `tieng-viet.pdf` has 17 pages, `truyen-kieu.pdf` has 15.

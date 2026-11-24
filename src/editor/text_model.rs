@@ -57,6 +57,10 @@ pub struct EditBlock {
     /// Text→page horizontal scale at the block (from the show op's `tm·ctm`).
     /// Multiply a text-space width by this to get the on-page width.
     pub scale_x: f64,
+    /// Font size in page space (`font_size` × vertical scale of `tm · ctm`).
+    /// Use for on-page heights (preview tiles, hit boxes); `font_size` is the
+    /// raw `Tf` operand.
+    pub font_size_page: f64,
     /// Whether the block's font is composite (Type0/CID). The host uses this to
     /// pick the preview path: CID blocks fall back to a Canvas2D preview of the
     /// decoded text until pixel-exact CID re-encoding (Phase B) lands.
@@ -85,6 +89,18 @@ pub struct EditBlock {
     pub decorations: Vec<DecoRect>,
 }
 
+impl EditBlock {
+    /// Vertical text→page scale of the block (`font_size_page / font_size`).
+    /// Falls back to the horizontal `scale_x` when the raw size is degenerate.
+    pub fn scale_y(&self) -> f64 {
+        if self.font_size.abs() > 1e-9 {
+            self.font_size_page / self.font_size
+        } else {
+            self.scale_x
+        }
+    }
+}
+
 /// All editable blocks on a page plus the underlying edit session.
 ///
 /// The retained `session` carries the parsed content streams needed to write
@@ -107,6 +123,7 @@ pub(crate) struct FrameInput {
     pub font_size: f64,
     pub width: f64,
     pub scale_x: f64,
+    pub font_size_page: f64,
     pub resource_key: String,
     pub text: String,
 }
@@ -147,6 +164,7 @@ pub fn build_text_model(doc: &PdfDocument, page_index: usize) -> Result<TextMode
             font_size: f.font_size,
             width,
             scale_x: f.scale_x,
+            font_size_page: f.font_size_page,
             resource_key: f.resource_key.clone(),
             text: f.text.clone(),
         });
@@ -373,6 +391,7 @@ fn build_block(
         op_range: (op_min, op_max),
         frame_ids: members.to_vec(),
         scale_x: first.scale_x,
+        font_size_page: first.font_size_page,
         composite,
         tm,
         synthetic_italic,
@@ -399,6 +418,7 @@ mod tests {
             font_size: 10.0,
             width: 20.0,
             scale_x: 1.0,
+            font_size_page: 10.0,
             resource_key: key.to_owned(),
             text: text.to_owned(),
         }
@@ -465,6 +485,7 @@ mod tests {
                 stream_idx: i.stream_idx,
                 stream_op_index: i.op_idx,
                 scale_x: i.scale_x,
+                font_size_page: i.font_size_page,
                 tm: Matrix::identity(),
                 render_mode: 0,
             })

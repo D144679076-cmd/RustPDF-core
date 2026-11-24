@@ -215,7 +215,7 @@ fn filter_operations(ops: Vec<Operation>, zones: &[[f64; 4]]) -> Vec<Operation> 
             }
             "cm" => {
                 if let Some(m) = parse_matrix(&op.operands) {
-                    let new_ctm = state.ctm().concat(&m);
+                    let new_ctm = m.concat(&state.ctm());
                     if let Some(top) = state.ctm_stack.last_mut() {
                         *top = new_ctm;
                     }
