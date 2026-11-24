@@ -21,6 +21,13 @@ pub struct TextWord {
     pub font_size: f64,
     /// Font resource name of the first span in this word (e.g. `"F1"`).
     pub font_name: String,
+    /// Page-space font size of the first span: `Tf` size scaled by the text
+    /// matrix and CTM (magnitude of the render matrix Y basis). Use this, not
+    /// `font_size`, for geometry such as highlight rectangles.
+    pub size_px: f64,
+    /// Per-character x advance in user space, one entry per `char` of
+    /// `text`. Empty when unavailable (missing width data, bidi reordering).
+    pub char_advances: Vec<f64>,
 }
 
 /// A line of text consisting of one or more words on the same baseline.

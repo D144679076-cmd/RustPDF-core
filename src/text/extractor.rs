@@ -208,26 +208,59 @@ fn build_line(spans: Vec<TextSpan>) -> TextLine {
             gap < gap_threshold
         });
 
+        // NUL bytes (unmapped glyphs) are dropped from extracted text; they
+        // are not valid in JSON/DOM text and never searchable. Advances stay
+        // parallel to the surviving chars.
+        let have_adv = span.char_advances.len() == span.text.chars().count();
+        let mut text = String::with_capacity(span.text.len());
+        let mut advs: Vec<f64> = Vec::new();
+        for (i, c) in span.text.chars().enumerate() {
+            if c == '\0' {
+                continue;
+            }
+            text.push(c);
+            if have_adv {
+                advs.push(span.char_advances[i]);
+            }
+        }
+        if !have_adv {
+            advs.clear();
+        }
+
         if merge {
             let word = words.last_mut().unwrap();
-            word.text.push_str(&span.text);
+            // Keep advances only while every merged span supplies them.
+            if have_adv && word.char_advances.len() == word.text.chars().count() {
+                word.char_advances.extend(advs);
+            } else {
+                word.char_advances.clear();
+            }
+            word.text.push_str(&text);
             word.width = (span.x + span.width) - word.x;
         } else {
             words.push(TextWord {
-                text: span.text.clone(),
+                text,
                 x: span.x,
                 y: span.y,
                 width: span.width,
                 font_size: span.font_size,
                 font_name: span.font_name.clone(),
+                size_px: span.font_size_px,
+                char_advances: advs,
             });
         }
     }
+    words.retain(|w| !w.text.is_empty());
 
     // Visual→logical bidi recovery: per-word character runs first, then
     // word order for RTL phrases (which are laid out right-to-left).
     for word in &mut words {
-        word.text = super::bidi::reorder_visual_to_logical(&word.text);
+        let logical = super::bidi::reorder_visual_to_logical(&word.text);
+        if logical != word.text {
+            // Characters moved: visual advances no longer line up.
+            word.char_advances.clear();
+        }
+        word.text = logical;
     }
     let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let order = super::bidi::reorder_rtl_words(&texts);

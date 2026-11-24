@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- **Search (G2):** the WASM JSON encoder now escapes every control character below U+0020 plus U+2028/U+2029 (a raw NUL in `matched_text` made `JSON.parse` fail, so searching `Việt` reported "Search unavailable"); NUL is also dropped from extracted words. Searching with a query that starts with a multibyte char (`ệ`, `ư`, `đ`) no longer panics; case-insensitive search maps offsets back through length-changing lowercase (`İ`); highlight rectangles use the page-space font size (Tf x Tm x CTM) with ascent/descent around the baseline and per-char advances instead of the raw Tf size and an even split. `TextWord` gained `size_px` and `char_advances` fields.
 - **Page rendering of `/Rotate` 90 and 270** produced a wrongly sized (unswapped) canvas with the content clipped away; rotated pages now render display-oriented, including pages with a non-zero MediaBox origin (`tests/render_rotation.rs`, fixture `rotated-pages.pdf`). Text on such pages is now placed correctly too: glyph advances keep their sign/zero value (text running vertically or right-to-left no longer drifts), 180-degree text is rotated, and a non-zero MediaBox origin no longer shifts glyphs.
 
 ### Added

@@ -157,14 +157,32 @@ pub(crate) fn json_opt_str(s: &Option<String>) -> String {
     }
 }
 
+/// Encode `s` as a JSON string literal (including the surrounding quotes).
+///
+/// Escapes `"` and `\`, every control char below U+0020 (short forms for
+/// `\b \f \n \r \t`, otherwise `\u00XX`) and U+2028/U+2029 so the output is
+/// valid JSON and valid JavaScript source.
 pub(crate) fn json_str(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    format!("\"{}\"", escaped)
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 pub(crate) fn outline_to_json(items: &[crate::document::outline::OutlineItem]) -> String {
@@ -181,4 +199,55 @@ pub(crate) fn outline_to_json(items: &[crate::document::outline::OutlineItem]) -
         })
         .collect();
     format!("[{}]", parts.join(","))
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::json_str;
+
+    /// Strict check: output is a valid JSON string literal that round-trips.
+    fn unescape(lit: &str) -> String {
+        let inner = &lit[1..lit.len() - 1];
+        let mut out = String::new();
+        let mut it = inner.chars();
+        while let Some(c) = it.next() {
+            assert!(c >= '\u{20}', "raw control char {:?} in {lit:?}", c);
+            assert!(c != '\u{2028}' && c != '\u{2029}', "raw LS/PS in {lit:?}");
+            assert!(c != '"', "unescaped quote in {lit:?}");
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next().unwrap() {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+                }
+                other => panic!("bad escape \\{other}"),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn json_str_escapes_control_chars() {
+        let mut s = String::new();
+        for cp in 0u32..0x20 {
+            s.push(char::from_u32(cp).unwrap());
+        }
+        s.push_str("a\u{2028}b\u{2029}\"\\Việt");
+        let lit = json_str(&s);
+        assert_eq!(unescape(&lit), s);
+        assert!(lit.contains("\\u0000"));
+        assert!(lit.contains("\\b") && lit.contains("\\f"));
+        assert!(lit.contains("\\u2028") && lit.contains("\\u2029"));
+    }
 }
