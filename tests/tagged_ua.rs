@@ -99,8 +99,11 @@ fn tagged_minimal_marked_content_parses() {
     let text = String::from_utf8_lossy(&data);
     assert!(text.contains("/MCID 0"));
     assert!(text.contains("/MCID 1"));
-    // Each tagged text run = container BMC + MCID-carrying BDC (+2 EMC).
+    // Each tagged text run (`TaggedDocument::tagged_text`) emits one container
+    // `/S BMC` plus one MCID-carrying `BDC`, each closed by its own `EMC`.
+    // The fixture has two runs: 2 BMC + 2 BDC = 4 EMC. (The previous expectation
+    // of 4 BMC conflated the EMC total with the BMC count.)
     assert_eq!(text.matches("BDC").count(), 2);
-    assert_eq!(text.matches("BMC").count(), 4);
+    assert_eq!(text.matches("BMC").count(), 2);
     assert_eq!(text.matches("EMC").count(), 4);
 }

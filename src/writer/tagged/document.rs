@@ -288,6 +288,8 @@ impl TaggedDocument {
     ///
     /// Equivalent to `begin_tag` → `begin_content_item` → BT/Tf/Td/Tj/ET →
     /// `end_content_item` → `end_tag`.
+    // Public convenience signature kept flat (page, role, font, size, x, y, text).
+    #[allow(clippy::too_many_arguments)]
     pub fn tagged_text(
         &mut self,
         page: usize,
