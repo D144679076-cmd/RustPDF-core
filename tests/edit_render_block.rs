@@ -44,8 +44,9 @@ fn title_block_crop_contains_title_ink_in_one_band() {
 
     // Block bounding box in PDF user space (same padding as the WASM path).
     let fs = title.font_size;
-    let ascent = fs * 0.85;
-    let descent = fs * 0.30;
+    let (asc_em, desc_em) = title.tile_extent_em();
+    let ascent = fs * asc_em;
+    let descent = fs * desc_em;
     let pad = (fs * 0.15).max(1.0);
     let tile = TileRect {
         x: title.x - pad,

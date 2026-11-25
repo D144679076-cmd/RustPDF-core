@@ -165,6 +165,47 @@ fn editor_block_width_equals_sum_of_interpreter_advances() {
     assert!((sum - 4.945 * 12.0).abs() < 1e-6, "sum = {sum}");
 }
 
+/// Ascent/descent of the extracted word `text` (em fractions).
+fn vertical(doc: &PdfDocument, text: &str) -> (f64, f64) {
+    let page = first_page(doc);
+    let ex = TextExtractor::extract_from_page(doc, &page).expect("extract");
+    let w = ex
+        .words()
+        .into_iter()
+        .find(|w| w.text == text)
+        .unwrap_or_else(|| panic!("word {text:?} not extracted"));
+    (w.ascent, w.descent)
+}
+
+#[test]
+fn ascent_descent_from_afm_descriptor_or_default() {
+    let fonts = [
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        // Descriptor wins over AFM; /Descent is negative in PDF.
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FontDescriptor 9 0 R >>",
+        // Unknown non-embedded font without a descriptor: 0.8 / 0.2.
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Zzzzz >>",
+    ];
+    let extra = ["<< /Type /FontDescriptor /FontName /Helvetica /Ascent 905 /Descent -212 >>"];
+    let content = "BT /F1 10 Tf 50 700 Td (Aaa) Tj ET\n\
+                   BT /F2 10 Tf 50 650 Td (Bbb) Tj ET\n\
+                   BT /F3 10 Tf 50 600 Td (Ccc) Tj ET\n\
+                   BT /F4 10 Tf 50 550 Td (Ddd) Tj ET";
+    let doc = PdfDocument::parse(build_pdf(&fonts, &extra, content)).unwrap();
+    assert_eq!(vertical(&doc, "Aaa"), (0.718, 0.207));
+    assert_eq!(vertical(&doc, "Bbb"), (0.629, 0.157));
+    assert_eq!(vertical(&doc, "Ccc"), (0.905, 0.212));
+    assert_eq!(vertical(&doc, "Ddd"), (0.8, 0.2));
+    // The edit model carries the same numbers, and tile extents floor them.
+    let model = build_text_model(&doc, 0).expect("model");
+    let a = model.blocks.iter().find(|b| b.text == "Aaa").unwrap();
+    assert_eq!((a.ascent, a.descent), (0.718, 0.207));
+    assert_eq!(a.tile_extent_em(), (0.8, 0.25));
+    let c = model.blocks.iter().find(|b| b.text == "Ccc").unwrap();
+    assert_eq!(c.tile_extent_em(), (0.905, 0.25));
+}
+
 // --- Render vs MuPDF -------------------------------------------------------
 
 fn fixture(name: &str) -> PdfDocument {

@@ -182,7 +182,17 @@ pub struct FontWidths {
     pub base_widths: Option<&'static [u16; 256]>,
     /// `/FontDescriptor /MissingWidth`, when explicitly present.
     pub missing_width: Option<f64>,
+    /// Ascent in 1/1000 em (`/FontDescriptor /Ascent`, else the Standard-14 AFM
+    /// `Ascender`). `None` when the font carries no usable value.
+    pub ascent: Option<f64>,
+    /// Descent magnitude in 1/1000 em (positive; `/Descent` is negative in PDF).
+    pub descent: Option<f64>,
 }
+
+/// Fallback ascent (em fraction) when a font reports none.
+pub const DEFAULT_ASCENT_EM: f64 = 0.8;
+/// Fallback descent magnitude (em fraction) when a font reports none.
+pub const DEFAULT_DESCENT_EM: f64 = 0.2;
 
 impl Default for FontWidths {
     fn default() -> Self {
@@ -194,11 +204,22 @@ impl Default for FontWidths {
             cid_widths: Vec::new(),
             base_widths: None,
             missing_width: None,
+            ascent: None,
+            descent: None,
         }
     }
 }
 
 impl FontWidths {
+    /// `(ascent, descent)` as em fractions (descent positive): the font's own
+    /// values, else [`DEFAULT_ASCENT_EM`] / [`DEFAULT_DESCENT_EM`].
+    pub fn ascent_descent_em(&self) -> (f64, f64) {
+        (
+            self.ascent.map_or(DEFAULT_ASCENT_EM, |a| a / 1000.0),
+            self.descent.map_or(DEFAULT_DESCENT_EM, |d| d / 1000.0),
+        )
+    }
+
     /// Get the width for a character code in a simple font.
     /// Returns width in 1/1000 units of text space.
     pub fn get_width(&self, char_code: u32) -> f64 {
@@ -315,6 +336,8 @@ mod tests {
             cid_widths: Vec::new(),
             base_widths: None,
             missing_width: None,
+            ascent: None,
+            descent: None,
         };
         assert_eq!(widths.get_width(32), 250.0);
         assert_eq!(widths.get_width(33), 333.0);
@@ -349,6 +372,18 @@ mod tests {
     }
 
     #[test]
+    fn test_ascent_descent_em_defaults_and_overrides() {
+        let mut w = FontWidths::default();
+        assert_eq!(
+            w.ascent_descent_em(),
+            (DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM)
+        );
+        w.ascent = Some(718.0);
+        w.descent = Some(207.0);
+        assert_eq!(w.ascent_descent_em(), (0.718, 0.207));
+    }
+
+    #[test]
     fn test_cid_font_widths_range() {
         let widths = FontWidths {
             first_char: 0,
@@ -358,6 +393,8 @@ mod tests {
             cid_widths: vec![CidWidthEntry::Range(1, 100, 500.0)],
             base_widths: None,
             missing_width: None,
+            ascent: None,
+            descent: None,
         };
         assert_eq!(widths.get_cid_width(1), 500.0);
         assert_eq!(widths.get_cid_width(50), 500.0);
@@ -375,6 +412,8 @@ mod tests {
             cid_widths: vec![CidWidthEntry::Individual(10, vec![200.0, 300.0, 400.0])],
             base_widths: None,
             missing_width: None,
+            ascent: None,
+            descent: None,
         };
         assert_eq!(widths.get_cid_width(10), 200.0);
         assert_eq!(widths.get_cid_width(11), 300.0);

@@ -138,6 +138,8 @@ mod tests {
             font_name: "F1".to_string(),
             size_px: 10.0,
             char_advances: Vec::new(),
+            ascent: 0.8,
+            descent: 0.2,
         }
     }
 

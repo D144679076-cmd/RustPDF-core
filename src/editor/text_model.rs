@@ -5,6 +5,7 @@
 //! (caret, selection, single-line reflow). Each block records the source
 //! operator range so the Phase-2 writer can replace it surgically.
 
+use crate::fonts::types::{DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
 use std::collections::HashMap;
 
 use crate::content::graphics_state::Matrix;
@@ -61,6 +62,12 @@ pub struct EditBlock {
     /// Use for on-page heights (preview tiles, hit boxes); `font_size` is the
     /// raw `Tf` operand.
     pub font_size_page: f64,
+    /// Font ascent as a fraction of the font size (descriptor `/Ascent`,
+    /// Standard-14 AFM, else 0.8). Page-space height above the baseline is
+    /// `ascent * font_size_page`.
+    pub ascent: f64,
+    /// Font descent magnitude as a fraction of the font size (positive).
+    pub descent: f64,
     /// Whether the block's font is composite (Type0/CID). The host uses this to
     /// pick the preview path: CID blocks fall back to a Canvas2D preview of the
     /// decoded text until pixel-exact CID re-encoding (Phase B) lands.
@@ -89,7 +96,20 @@ pub struct EditBlock {
     pub decorations: Vec<DecoRect>,
 }
 
+/// Cover/tile extent above and below the baseline, as em fractions
+/// `(ascent, descent)`: the font's own metrics, floored at 0.8 / 0.25 so the
+/// box still covers accents (Vietnamese diacritics) and underline decorations.
+pub fn tile_extent_em(ascent: f64, descent: f64) -> (f64, f64) {
+    (ascent.max(0.8), descent.max(0.25))
+}
+
 impl EditBlock {
+    /// `(ascent, descent)` em fractions for cover boxes / preview tiles; see
+    /// [`tile_extent_em`].
+    pub fn tile_extent_em(&self) -> (f64, f64) {
+        tile_extent_em(self.ascent, self.descent)
+    }
+
     /// Vertical text→page scale of the block (`font_size_page / font_size`).
     /// Falls back to the horizontal `scale_x` when the raw size is degenerate.
     pub fn scale_y(&self) -> f64 {
@@ -124,6 +144,8 @@ pub(crate) struct FrameInput {
     pub width: f64,
     pub scale_x: f64,
     pub font_size_page: f64,
+    pub ascent: f64,
+    pub descent: f64,
     pub resource_key: String,
     pub text: String,
 }
@@ -165,6 +187,12 @@ pub fn build_text_model(doc: &PdfDocument, page_index: usize) -> Result<TextMode
             width,
             scale_x: f.scale_x,
             font_size_page: f.font_size_page,
+            ascent: metrics
+                .as_ref()
+                .map_or(DEFAULT_ASCENT_EM, |m| m.ascent_em()),
+            descent: metrics
+                .as_ref()
+                .map_or(DEFAULT_DESCENT_EM, |m| m.descent_em()),
             resource_key: f.resource_key.clone(),
             text: f.text.clone(),
         });
@@ -392,6 +420,8 @@ fn build_block(
         frame_ids: members.to_vec(),
         scale_x: first.scale_x,
         font_size_page: first.font_size_page,
+        ascent: first.ascent,
+        descent: first.descent,
         composite,
         tm,
         synthetic_italic,
@@ -419,6 +449,8 @@ mod tests {
             width: 20.0,
             scale_x: 1.0,
             font_size_page: 10.0,
+            ascent: DEFAULT_ASCENT_EM,
+            descent: DEFAULT_DESCENT_EM,
             resource_key: key.to_owned(),
             text: text.to_owned(),
         }

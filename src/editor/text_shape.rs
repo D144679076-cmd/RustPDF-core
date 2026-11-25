@@ -11,7 +11,7 @@ use crate::content::interpreter::{resolve_font_info, resolve_font_style, FontSty
 use crate::document::catalog::{resolve_inherited_attribute, Catalog};
 use crate::error::Result;
 use crate::fonts::cmap::CMap;
-use crate::fonts::types::FontWidths;
+use crate::fonts::types::{FontWidths, DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
 
 /// Supplies the advance width of a single Unicode scalar for a fixed font+size.
@@ -118,9 +118,32 @@ pub struct PdfFontMetrics {
     /// text into the embedded simple font (smallest code wins on collisions).
     char_code: HashMap<char, u8>,
     default: f64,
+    /// Font ascent as a fraction of the font size (descriptor / AFM / 0.8).
+    ascent_em: f64,
+    /// Font descent magnitude as a fraction of the font size (positive).
+    descent_em: f64,
+}
+
+/// `(ascent, descent)` em fractions of an optional [`FontWidths`].
+fn vertical_em(widths: &Option<FontWidths>) -> (f64, f64) {
+    widths
+        .as_ref()
+        .map_or((DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM), |w| {
+            w.ascent_descent_em()
+        })
 }
 
 impl PdfFontMetrics {
+    /// Font ascent as a fraction of the font size (positive, above baseline).
+    pub fn ascent_em(&self) -> f64 {
+        self.ascent_em
+    }
+
+    /// Font descent magnitude as a fraction of the font size (positive, below baseline).
+    pub fn descent_em(&self) -> f64 {
+        self.descent_em
+    }
+
     /// Build metrics from a resolved simple-font `(cmap, widths)` pair.
     ///
     /// For each code 0..=255 the displayed character is taken from the ToUnicode
@@ -163,10 +186,13 @@ impl PdfFontMetrics {
             // Reverse map: smallest code wins so re-encoding is deterministic.
             char_code.entry(ch).or_insert(code as u8);
         }
+        let (ascent_em, descent_em) = vertical_em(widths);
         Self {
             map,
             char_code,
             default: fallback,
+            ascent_em,
+            descent_em,
         }
     }
 
@@ -214,10 +240,13 @@ impl PdfFontMetrics {
             sample_v,
             sample_a,
         );
+        let (ascent_em, descent_em) = vertical_em(widths);
         Self {
             map,
             char_code: HashMap::new(), // CID re-encode goes through the CMap, not this table
             default,
+            ascent_em,
+            descent_em,
         }
     }
 
@@ -237,6 +266,8 @@ impl PdfFontMetrics {
             map,
             char_code: HashMap::new(),
             default,
+            ascent_em: DEFAULT_ASCENT_EM,
+            descent_em: DEFAULT_DESCENT_EM,
         }
     }
 
@@ -247,6 +278,8 @@ impl PdfFontMetrics {
             map: HashMap::new(),
             char_code: HashMap::new(),
             default: 0.5 * font_size,
+            ascent_em: DEFAULT_ASCENT_EM,
+            descent_em: DEFAULT_DESCENT_EM,
         }
     }
 }

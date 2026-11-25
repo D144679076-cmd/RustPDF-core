@@ -4,6 +4,7 @@
 //! Manages graphics state and text state throughout interpretation.
 //! (ISO 32000-1 §8, §9)
 
+use crate::fonts::types::{DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -924,6 +925,11 @@ impl ContentInterpreter {
             char_cids.clear();
         }
 
+        let (ascent, descent) = font_widths
+            .as_ref()
+            .map_or((DEFAULT_ASCENT_EM, DEFAULT_DESCENT_EM), |w| {
+                w.ascent_descent_em()
+            });
         if !text.is_empty() {
             // Per-span trace (very high frequency); commented to keep the console
             // usable during edit-text. Re-enable when debugging text positioning:
@@ -953,6 +959,8 @@ impl ContentInterpreter {
                     render_matrix.d,
                 ],
                 stroke_text: self.text.render_mode.strokes(),
+                ascent,
+                descent,
             };
             if !self.oc_hidden() {
                 device.draw_text_span(&span, &self.gfx.current);
@@ -1909,6 +1917,7 @@ fn parse_simple_widths(
             .collect(),
         _ => Vec::new(),
     };
+    let (asc, desc) = font_ascent_descent(font_dict, doc);
     crate::fonts::types::FontWidths {
         first_char,
         last_char,
@@ -1917,6 +1926,8 @@ fn parse_simple_widths(
         cid_widths: Vec::new(),
         base_widths: standard_base_widths(font_dict),
         missing_width: font_descriptor_missing_width(font_dict, doc),
+        ascent: asc,
+        descent: desc,
     }
 }
 
@@ -1927,6 +1938,49 @@ fn standard_base_widths(
 ) -> Option<&'static [u16; 256]> {
     let base = font_dict.get("BaseFont").and_then(|o| o.as_name())?;
     crate::fonts::standard::StandardFont::from_name(base).map(|f| f.width_table())
+}
+
+/// `(ascent, descent)` in 1/1000 em (descent positive) from the font's
+/// `/FontDescriptor` (`/Ascent`, `/Descent`), else the Standard-14 AFM values
+/// for its `/BaseFont`. Zero or missing entries count as absent.
+fn font_ascent_descent(
+    font_dict: &crate::parser::objects::PdfDict,
+    doc: Option<&PdfDocument>,
+) -> (Option<f64>, Option<f64>) {
+    let num = |o: Option<&PdfObject>| match o {
+        Some(PdfObject::Integer(n)) => Some(*n as f64),
+        Some(PdfObject::Real(r)) => Some(*r),
+        _ => None,
+    };
+    let fd = match (font_dict.get("FontDescriptor"), doc) {
+        (Some(PdfObject::Dictionary(d)), _) => Some(d.clone()),
+        (Some(r @ PdfObject::Reference(_, _)), Some(doc)) => match doc.resolve(r) {
+            Ok(PdfObject::Dictionary(d)) => Some(d),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut asc = fd
+        .as_ref()
+        .and_then(|d| num(d.get("Ascent")))
+        .filter(|a| *a > 0.0);
+    let mut desc = fd
+        .as_ref()
+        .and_then(|d| num(d.get("Descent")))
+        .map(f64::abs)
+        .filter(|d| *d > 0.0);
+    if asc.is_none() || desc.is_none() {
+        let std = font_dict
+            .get("BaseFont")
+            .and_then(|o| o.as_name())
+            .and_then(crate::fonts::standard::StandardFont::from_name);
+        if let Some(f) = std {
+            let (a, d) = f.ascent_descent();
+            asc = asc.or(Some(f64::from(a)));
+            desc = desc.or(Some(f64::from(d)));
+        }
+    }
+    (asc, desc)
 }
 
 /// `/FontDescriptor /MissingWidth` when present (direct or indirect descriptor).
@@ -2029,6 +2083,7 @@ fn parse_cid_widths(
         }
     }
 
+    let (asc, desc) = font_ascent_descent(desc_dict, Some(doc));
     crate::fonts::types::FontWidths {
         first_char: 0,
         last_char: 0,
@@ -2037,6 +2092,8 @@ fn parse_cid_widths(
         cid_widths,
         base_widths: None,
         missing_width: None,
+        ascent: asc,
+        descent: desc,
     }
 }
 

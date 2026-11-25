@@ -10,6 +10,7 @@ pub mod merge;
 pub mod metadata_editor;
 pub mod page_editor;
 pub mod redact;
+mod redact_bbox;
 pub mod remap;
 pub mod text_commit;
 pub mod text_commit_runs;
@@ -47,7 +48,7 @@ pub use text_commit_runs::{
 pub use text_edit_engine::{Dir, TextEditEngine};
 pub use text_editor::{encode_pdf_string, replace_text_in_page, resolve_font_name, TextEditTarget};
 pub use text_encode::{encode_in_font, EncodeResult};
-pub use text_model::{build_text_model, EditBlock, TextModel};
+pub use text_model::{build_text_model, tile_extent_em, EditBlock, TextModel};
 pub use text_shape::{
     caret_offsets, font_metrics_for, hit_test, text_width, wrap_lines, Measurer, PdfFontMetrics,
 };

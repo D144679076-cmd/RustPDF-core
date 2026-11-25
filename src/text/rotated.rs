@@ -147,6 +147,8 @@ fn build_line_canonical(group: &[(f64, f64, &TextSpan)]) -> TextLine {
             font_name: first.font_name.clone(),
             size_px: first.font_size_px,
             char_advances: Vec::new(),
+            ascent: first.ascent,
+            descent: first.descent,
         }],
         baseline_y: first_y,
         x: first_x,
@@ -165,6 +167,8 @@ fn single_span_line(span: &TextSpan) -> TextLine {
             font_name: span.font_name.clone(),
             size_px: span.font_size_px,
             char_advances: Vec::new(),
+            ascent: span.ascent,
+            descent: span.descent,
         }],
         baseline_y: span.y,
         x: span.x,
@@ -195,6 +199,8 @@ mod tests {
             is_type3: false,
             render_matrix_2x2: matrix,
             stroke_text: false,
+            ascent: 0.8,
+            descent: 0.2,
         }
     }
 

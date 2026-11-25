@@ -246,6 +246,8 @@ fn build_line(spans: Vec<TextSpan>) -> TextLine {
             } else {
                 word.char_advances.clear();
             }
+            word.ascent = word.ascent.max(span.ascent);
+            word.descent = word.descent.max(span.descent);
             word.text.push_str(&text);
             word.width = (span.x + span.width) - word.x;
         } else {
@@ -258,6 +260,8 @@ fn build_line(spans: Vec<TextSpan>) -> TextLine {
                 font_name: span.font_name.clone(),
                 size_px: span.font_size_px,
                 char_advances: advs,
+                ascent: span.ascent,
+                descent: span.descent,
             });
         }
     }
@@ -311,6 +315,8 @@ mod tests {
             is_type3: false,
             render_matrix_2x2: [1.0, 0.0, 0.0, -1.0],
             stroke_text: false,
+            ascent: 0.8,
+            descent: 0.2,
         }
     }
 

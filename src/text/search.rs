@@ -162,11 +162,6 @@ fn fold_range_to_orig(orig: &str, map: &[usize], start: usize, end: usize) -> (u
     (o_start, o_end.max(o_start))
 }
 
-/// Ascent and descent, as fractions of the page-space font size, used to
-/// build highlight rectangles around the baseline.
-const HL_ASCENT: f64 = 0.8;
-const HL_DESCENT: f64 = 0.2;
-
 /// Rectangle `[x1, y1, x2, y2]` for bytes `[m_start, m_end)` of `word.text`
 /// (offsets relative to the word start, clamped).
 fn word_sub_rect(word: &TextWord, m_start: usize, m_end: usize) -> [f64; 4] {
@@ -201,9 +196,9 @@ fn word_sub_rect(word: &TextWord, m_start: usize, m_end: usize) -> [f64; 4] {
     let (xa, xb) = (word.x + dx1, word.x + dx2);
     [
         xa.min(xb),
-        word.y - HL_DESCENT * size,
+        word.y - word.descent * size,
         xa.max(xb),
-        word.y + HL_ASCENT * size,
+        word.y + word.ascent * size,
     ]
 }
 
@@ -641,6 +636,8 @@ mod tests {
             font_name: "F1".into(),
             size_px: 10.0,
             char_advances: Vec::new(),
+            ascent: 0.8,
+            descent: 0.2,
         };
         let words = vec![
             mk("İİİ", 0.0),

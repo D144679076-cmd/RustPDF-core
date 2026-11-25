@@ -28,6 +28,10 @@ pub struct TextWord {
     /// Per-character x advance in user space, one entry per `char` of
     /// `text`. Empty when unavailable (missing width data, bidi reordering).
     pub char_advances: Vec<f64>,
+    /// Font ascent as a fraction of `size_px` (see `TextSpan::ascent`).
+    pub ascent: f64,
+    /// Font descent magnitude as a fraction of `size_px` (positive).
+    pub descent: f64,
 }
 
 /// A line of text consisting of one or more words on the same baseline.

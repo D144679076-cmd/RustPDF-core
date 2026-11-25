@@ -481,8 +481,9 @@ impl WasmEditor {
         };
         // Vertical extent for the host's flex-height box: sized from the LARGEST run
         // font (so a bigger run grows the box) and matching the render tile's
-        // ascent/descent factors. `descent` (0.30·fs) already covers the underline
-        // depth (underline_offset 0.12·fs + thickness 0.05·fs ≈ 0.17·fs). Sizes are
+        // ascent/descent (font metrics floored by `tile_extent_em`, whose descent
+        // floor of 0.25·fs covers the underline depth: underline_offset 0.12·fs +
+        // thickness 0.05·fs ≈ 0.17·fs). Sizes are
         // text-space; ×scale_y gives the page-space height (Tf × vertical scale of Tm·CTM).
         let max_fs = a
             .engine
@@ -490,8 +491,10 @@ impl WasmEditor {
             .iter()
             .map(|r| r.style.font_size)
             .fold(a.font_size, f64::max);
-        let ascent = max_fs * 0.85 * a.scale_y;
-        let descent = max_fs * 0.30 * a.scale_y;
+        let (asc_em, desc_em) =
+            crate::editor::tile_extent_em(a.metrics.ascent_em(), a.metrics.descent_em());
+        let ascent = max_fs * asc_em * a.scale_y;
+        let descent = max_fs * desc_em * a.scale_y;
         // Visual point size for the panel: text-space `font_size` × the vertical
         // text→page scale (≈ sx for the uniform matrices text uses). Lets the picker
         // show e.g. 24 even when the PDF uses `1 Tf` under a 24× text matrix.
@@ -1954,8 +1957,9 @@ impl WasmEditor {
         // the tile so it still covers the (re-positioned) text.
         let box_fs = plan.as_ref().map(|p| p.max_size).unwrap_or(fs);
         let box_fs_page = box_fs * block.scale_y();
-        let ascent = box_fs_page * 0.85;
-        let descent = box_fs_page * 0.30;
+        let (asc_em, desc_em) = block.tile_extent_em();
+        let ascent = box_fs_page * asc_em;
+        let descent = box_fs_page * desc_em;
         let pad = (box_fs_page * 0.15).max(1.0);
         let align_dx = plan.as_ref().map(|p| p.align_dx_page).unwrap_or(0.0);
         // Width must stop at the last inked glyph: measuring the full edited text
@@ -2168,8 +2172,9 @@ impl WasmEditor {
         // Tile covers the FULL original block width so deleted/shortened text is
         // fully hidden when this crop is composited over the page bitmap.
         let fs = block.font_size_page;
-        let ascent = fs * 0.85;
-        let descent = fs * 0.30;
+        let (asc_em, desc_em) = block.tile_extent_em();
+        let ascent = fs * asc_em;
+        let descent = fs * desc_em;
         let pad = (fs * 0.15).max(1.0);
         let tile = TileRect {
             x: block.x - pad,

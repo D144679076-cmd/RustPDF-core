@@ -242,6 +242,12 @@ pub struct TextSpan {
     /// The renderer thickens the glyph to approximate the stroke — used to fake
     /// synthetic bold on a font that has no real bold face.
     pub stroke_text: bool,
+    /// Font ascent as a fraction of the font size (descriptor `/Ascent`,
+    /// Standard-14 AFM, else 0.8). Multiply by `font_size_px` for page space.
+    pub ascent: f64,
+    /// Font descent magnitude as a fraction of the font size (positive;
+    /// descriptor `/Descent`, Standard-14 AFM, else 0.2).
+    pub descent: f64,
 }
 
 // ---------------------------------------------------------------------------

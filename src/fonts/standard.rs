@@ -121,6 +121,30 @@ impl StandardFont {
         table[code as usize]
     }
 
+    /// AFM `Ascender` / `Descender` magnitudes in 1/1000 em (descent positive).
+    ///
+    /// Helvetica/Times/Courier families use the Adobe core-14 AFM values;
+    /// Symbol and ZapfDingbats (no Ascender/Descender entries) use their
+    /// FontBBox extremes.
+    pub fn ascent_descent(&self) -> (u16, u16) {
+        match self {
+            StandardFont::TimesRoman
+            | StandardFont::TimesItalic
+            | StandardFont::TimesBoldItalic => (683, 217),
+            StandardFont::TimesBold => (676, 205),
+            StandardFont::Helvetica
+            | StandardFont::HelveticaBold
+            | StandardFont::HelveticaOblique
+            | StandardFont::HelveticaBoldOblique => (718, 207),
+            StandardFont::Courier
+            | StandardFont::CourierBold
+            | StandardFont::CourierOblique
+            | StandardFont::CourierBoldOblique => (629, 157),
+            StandardFont::Symbol => (1010, 293),
+            StandardFont::ZapfDingbats => (820, 143),
+        }
+    }
+
     /// Get the full 256-entry width table for this font.
     pub fn width_table(&self) -> &'static [u16; 256] {
         match self {
@@ -419,6 +443,14 @@ mod tests {
         assert_eq!(font.char_width(b'A'), 600);
         assert_eq!(font.char_width(b'i'), 600);
         assert_eq!(font.char_width(b' '), 600);
+    }
+
+    #[test]
+    fn test_ascent_descent_afm() {
+        assert_eq!(StandardFont::Helvetica.ascent_descent(), (718, 207));
+        assert_eq!(StandardFont::HelveticaBold.ascent_descent(), (718, 207));
+        assert_eq!(StandardFont::TimesRoman.ascent_descent(), (683, 217));
+        assert_eq!(StandardFont::Courier.ascent_descent(), (629, 157));
     }
 
     #[test]

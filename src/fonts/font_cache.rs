@@ -329,6 +329,8 @@ impl PdfFontBuilder {
             cid_widths: self.cid_widths,
             base_widths: None,
             missing_width: None,
+            ascent: None,
+            descent: None,
         };
 
         // Parse TrueType data

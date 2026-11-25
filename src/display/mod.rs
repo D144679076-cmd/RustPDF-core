@@ -357,6 +357,8 @@ mod tests {
             is_type3: false,
             render_matrix_2x2: [1.0, 0.0, 0.0, -1.0],
             stroke_text: false,
+            ascent: 0.8,
+            descent: 0.2,
         };
         let mut gs = default_gs();
         gs.fill_color = Color::Gray(0.0);
@@ -425,6 +427,8 @@ mod tests {
             is_type3: false,
             render_matrix_2x2: [1.0, 0.0, 0.0, -1.0],
             stroke_text: false,
+            ascent: 0.8,
+            descent: 0.2,
         };
         builder.draw_text_span(&span, &default_gs());
         let list = builder.finish();
@@ -448,6 +452,8 @@ mod tests {
             is_type3: false,
             render_matrix_2x2: [1.0, 0.0, 0.0, -1.0],
             stroke_text: false,
+            ascent: 0.8,
+            descent: 0.2,
         };
         builder.draw_text_span(&span, &default_gs());
         let list = builder.finish();

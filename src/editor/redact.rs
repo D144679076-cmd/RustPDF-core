@@ -20,6 +20,7 @@ use crate::parser::objects::{PdfDict, PdfObject};
 use crate::writer::streams::make_flate_stream;
 
 use super::document_editor::PdfEditor;
+use super::redact_bbox::text_bbox;
 
 // ── Public types ───────────────────────────────────────────────────────────────
 
@@ -480,18 +481,6 @@ fn path_bbox(path_buf: &[Operation], ctm: &Matrix) -> Option<[f64; 4]> {
         }
     }
     Some([min_x, min_y, max_x, max_y])
-}
-
-/// Estimate a text span bounding box from the current text/CTM matrices.
-///
-/// Uses a conservative width estimate (`font_size * 0.6 * char_count`) and a
-/// height of `font_size`. Err toward over-redacting rather than under-redacting.
-fn text_bbox(text_matrix: &Matrix, ctm: &Matrix, font_size: f64, n_chars: usize) -> [f64; 4] {
-    let combined = text_matrix.concat(ctm);
-    let (tx, ty) = (combined.e, combined.f);
-    let height = font_size.abs();
-    let width = font_size.abs() * 0.6 * (n_chars.max(1) as f64);
-    [tx, ty, tx + width, ty + height]
 }
 
 /// Return the bounding box of the unit square [0,0,1,1] under CTM.
