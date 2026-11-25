@@ -1694,7 +1694,7 @@ pub(crate) fn resolve_font_info(
 
         desc_font.map(|d| parse_cid_widths(&d, doc))
     } else {
-        Some(parse_simple_widths(&font_obj))
+        Some(parse_simple_widths(&font_obj, Some(doc)))
     };
 
     (cmap, is_composite, widths)
@@ -1882,6 +1882,7 @@ pub(crate) fn strip_subset_prefix(name: &str) -> &str {
 /// Parse simple-font width table from a font dictionary.
 fn parse_simple_widths(
     font_dict: &crate::parser::objects::PdfDict,
+    doc: Option<&PdfDocument>,
 ) -> crate::fonts::types::FontWidths {
     let first_char = font_dict
         .get("FirstChar")
@@ -1914,6 +1915,38 @@ fn parse_simple_widths(
         widths,
         default_width: 1000.0,
         cid_widths: Vec::new(),
+        base_widths: standard_base_widths(font_dict),
+        missing_width: font_descriptor_missing_width(font_dict, doc),
+    }
+}
+
+/// Standard-14 AFM width table for a simple font's `/BaseFont`, if it names one
+/// (subset prefixes and Arial / Times New Roman / Courier New aliases included).
+fn standard_base_widths(
+    font_dict: &crate::parser::objects::PdfDict,
+) -> Option<&'static [u16; 256]> {
+    let base = font_dict.get("BaseFont").and_then(|o| o.as_name())?;
+    crate::fonts::standard::StandardFont::from_name(base).map(|f| f.width_table())
+}
+
+/// `/FontDescriptor /MissingWidth` when present (direct or indirect descriptor).
+fn font_descriptor_missing_width(
+    font_dict: &crate::parser::objects::PdfDict,
+    doc: Option<&PdfDocument>,
+) -> Option<f64> {
+    let fd = font_dict.get("FontDescriptor")?;
+    let fd = match (fd, doc) {
+        (PdfObject::Dictionary(d), _) => d.clone(),
+        (r, Some(doc)) => match doc.resolve(r).ok()? {
+            PdfObject::Dictionary(d) => d,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match fd.get("MissingWidth")? {
+        PdfObject::Integer(n) => Some(*n as f64),
+        PdfObject::Real(r) => Some(*r),
+        _ => None,
     }
 }
 
@@ -2002,6 +2035,8 @@ fn parse_cid_widths(
         widths: Vec::new(),
         default_width,
         cid_widths,
+        base_widths: None,
+        missing_width: None,
     }
 }
 

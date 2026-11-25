@@ -132,13 +132,10 @@ impl PdfFontMetrics {
         font_size: f64,
     ) -> Self {
         let scale = font_size / 1000.0;
-        // Fallback for any code not covered by an explicit `/Widths` entry.
-        //
-        // `FontWidths::default_width` is hardcoded to 1000 (a full em) for simple
-        // fonts and is meant as a CID sentinel — using it here makes every
-        // un-listed glyph one em wide, which roughly doubled measured line widths
-        // (base-14 fonts usually omit `/Widths` entirely). 0.5 em matches the
-        // average advance of Helvetica/Times and keeps boxes sane.
+        // Estimate for codes with no real width data at all (non-Standard-14
+        // font without `/Widths`): 0.5 em, the average Helvetica/Times advance.
+        // Standard-14 fonts never get here — `FontWidths::known_width` resolves
+        // them through the same AFM table the interpreter and renderer use.
         let fallback = 0.5 * font_size;
         let mut map = HashMap::new();
         let mut char_code: HashMap<char, u8> = HashMap::new();
@@ -156,19 +153,11 @@ impl PdfFontMetrics {
                     None => continue,
                 },
             };
-            // Use a real `/Widths` entry only when this code is inside the
-            // declared range and has a non-zero advance; otherwise fall back.
-            let w = match widths {
-                Some(fw)
-                    if !fw.widths.is_empty() && code >= fw.first_char && code <= fw.last_char =>
-                {
-                    let idx = (code - fw.first_char) as usize;
-                    match fw.widths.get(idx).copied() {
-                        Some(raw) if raw > 0.0 => raw * scale,
-                        _ => fallback,
-                    }
-                }
-                _ => fallback,
+            // Same width source as the interpreter: explicit `/Widths`, then
+            // `MissingWidth`, then the Standard-14 AFM table.
+            let w = match widths.as_ref().and_then(|fw| fw.known_width(code)) {
+                Some(raw) => raw * scale,
+                None => fallback,
             };
             map.entry(ch).or_insert(w);
             // Reverse map: smallest code wins so re-encoding is deterministic.

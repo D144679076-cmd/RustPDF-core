@@ -177,6 +177,11 @@ pub struct FontWidths {
     pub default_width: f64,
     /// CIDFont /W array entries.
     pub cid_widths: Vec<CidWidthEntry>,
+    /// Standard-14 AFM base table (1/1000 em, indexed by char code), used for
+    /// simple fonts whose dictionary has no `/Widths` entry for the code.
+    pub base_widths: Option<&'static [u16; 256]>,
+    /// `/FontDescriptor /MissingWidth`, when explicitly present.
+    pub missing_width: Option<f64>,
 }
 
 impl Default for FontWidths {
@@ -187,6 +192,8 @@ impl Default for FontWidths {
             widths: Vec::new(),
             default_width: 1000.0,
             cid_widths: Vec::new(),
+            base_widths: None,
+            missing_width: None,
         }
     }
 }
@@ -201,7 +208,37 @@ impl FontWidths {
                 return self.widths[idx];
             }
         }
+        // Outside the explicit `/Widths` range: MissingWidth, then the
+        // Standard-14 AFM table, then the legacy default.
+        if let Some(mw) = self.missing_width {
+            return mw;
+        }
+        if let Some(t) = self.base_widths {
+            if let Some(w) = t.get(char_code as usize) {
+                return f64::from(*w);
+            }
+        }
         self.default_width
+    }
+
+    /// Positive width for `char_code` from real font data, or `None` when the
+    /// font carries none for it (no `/Widths` entry, no `MissingWidth`, no
+    /// Standard-14 table). Unlike [`get_width`](Self::get_width) it never
+    /// returns the 1-em default, so callers can apply their own estimate.
+    pub fn known_width(&self, char_code: u32) -> Option<f64> {
+        if char_code >= self.first_char && char_code <= self.last_char {
+            let idx = (char_code - self.first_char) as usize;
+            if let Some(w) = self.widths.get(idx).copied().filter(|w| *w > 0.0) {
+                return Some(w);
+            }
+        }
+        if let Some(mw) = self.missing_width.filter(|w| *w > 0.0) {
+            return Some(mw);
+        }
+        self.base_widths
+            .and_then(|t| t.get(char_code as usize))
+            .map(|w| f64::from(*w))
+            .filter(|w| *w > 0.0)
     }
 
     /// Get the width for a CID in a CIDFont.
@@ -276,12 +313,39 @@ mod tests {
             widths: vec![250.0, 333.0, 408.0],
             default_width: 1000.0,
             cid_widths: Vec::new(),
+            base_widths: None,
+            missing_width: None,
         };
         assert_eq!(widths.get_width(32), 250.0);
         assert_eq!(widths.get_width(33), 333.0);
         assert_eq!(widths.get_width(34), 408.0);
         assert_eq!(widths.get_width(31), 1000.0); // below range
         assert_eq!(widths.get_width(35), 1000.0); // above range
+    }
+
+    #[test]
+    fn test_standard14_base_table_replaces_one_em_default() {
+        use crate::fonts::standard::StandardFont;
+        let mut w = FontWidths {
+            base_widths: Some(StandardFont::Helvetica.width_table()),
+            ..FontWidths::default()
+        };
+        assert_eq!(w.get_width(u32::from(b'A')), 667.0);
+        assert_eq!(w.get_width(u32::from(b' ')), 278.0);
+        assert_eq!(w.get_width(u32::from(b'i')), 222.0);
+        w.base_widths = Some(StandardFont::Courier.width_table());
+        assert_eq!(w.get_width(u32::from(b'i')), 600.0);
+        // Explicit /Widths and MissingWidth beat the table.
+        w.first_char = 65;
+        w.last_char = 65;
+        w.widths = vec![500.0];
+        assert_eq!(w.get_width(65), 500.0);
+        w.missing_width = Some(300.0);
+        assert_eq!(w.get_width(66), 300.0);
+        // Out-of-table codes (>255) fall back to the legacy default.
+        assert_eq!(FontWidths::default().get_width(300), 1000.0);
+        assert_eq!(w.known_width(66), Some(300.0));
+        assert_eq!(FontWidths::default().known_width(66), None);
     }
 
     #[test]
@@ -292,6 +356,8 @@ mod tests {
             widths: Vec::new(),
             default_width: 1000.0,
             cid_widths: vec![CidWidthEntry::Range(1, 100, 500.0)],
+            base_widths: None,
+            missing_width: None,
         };
         assert_eq!(widths.get_cid_width(1), 500.0);
         assert_eq!(widths.get_cid_width(50), 500.0);
@@ -307,6 +373,8 @@ mod tests {
             widths: Vec::new(),
             default_width: 1000.0,
             cid_widths: vec![CidWidthEntry::Individual(10, vec![200.0, 300.0, 400.0])],
+            base_widths: None,
+            missing_width: None,
         };
         assert_eq!(widths.get_cid_width(10), 200.0);
         assert_eq!(widths.get_cid_width(11), 300.0);

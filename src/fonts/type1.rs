@@ -51,6 +51,8 @@ impl Type1Font {
             widths,
             default_width: 0.0,
             cid_widths: Vec::new(),
+            base_widths: None,
+            missing_width: None,
         };
 
         Type1Font {
@@ -77,6 +79,8 @@ impl Type1Font {
             widths,
             default_width: 0.0,
             cid_widths: Vec::new(),
+            base_widths: None,
+            missing_width: None,
         };
 
         Type1Font {
