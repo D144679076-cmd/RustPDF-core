@@ -11,9 +11,9 @@
 mod tests {
     use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
     use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+    use rsa::sha2::{Sha256, Sha384, Sha512};
     use rsa::signature::{SignatureEncoding, Signer, Verifier};
     use rsa::{PrivateKey, PublicKey};
-    use rsa::sha2::{Sha256, Sha384, Sha512};
     use std::path::PathBuf;
 
     fn fixture(rel: &str) -> Vec<u8> {

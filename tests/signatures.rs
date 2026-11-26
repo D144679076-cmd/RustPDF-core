@@ -1011,8 +1011,8 @@ mod tests {
                 .expect("root");
             let subject = x509_cert::der::Encode::to_der(&root.tbs_certificate.subject)
                 .expect("root subject");
-            let root_key = rsa::PrivateKey::from_pkcs8_der(&fixture("chain_root_key.der"))
-                .expect("root key");
+            let root_key =
+                rsa::PrivateKey::from_pkcs8_der(&fixture("chain_root_key.der")).expect("root key");
             let leaf =
                 x509_cert::certificate::Certificate::from_der(&fixture("chain_aia_leaf.der"))
                     .expect("leaf");
