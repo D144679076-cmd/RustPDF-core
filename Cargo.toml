@@ -19,6 +19,11 @@ include = [
     # TEST signing key (private half of the dev/CI keypair): never published.
     "!/src/license/test_key.rs",
     "/assets/**",
+    # The wasm/native build embeds the brotli bundles in assets/fonts/bundles/; the raw TTFs are
+    # only the (licensed) source for scripts/compress-fonts.mjs and a parity test
+    # that skips itself when they are absent.
+    "!/assets/fonts/liberation/*.ttf",
+    "!/assets/fonts/dejavu/*.ttf",
     "/resources/cmaps/**",
     "/build.rs",
     # The committed TEST private key lives under tests/fixtures/license/ and is
@@ -101,6 +106,10 @@ env_logger = { version = "0.11", optional = true }
 # Language bindings are produced at SDK-build time with `uniffi-bindgen generate`.
 # Native only — not included in any WASM feature set.
 uniffi = { version = "0.25", optional = true }
+# Pure-Rust, WASM-safe brotli decoder for the bundled font families (see
+# src/fonts/font_resolver.rs). Brotli keeps the embedded fonts small in the raw and
+# gzip views of the .wasm without hurting its transfer-level brotli.
+brotli-decompressor = { version = "6.4", default-features = false, features = ["std"] }
 
 
 [features]

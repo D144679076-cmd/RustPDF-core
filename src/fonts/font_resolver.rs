@@ -9,6 +9,7 @@
 //!    serves any of the 186 available TTF/OTF files.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 // ─── Public trait ─────────────────────────────────────────────────────────────
 
@@ -82,36 +83,111 @@ pub unsafe extern "C" fn pdf_register_font(
 }
 
 // ─── Embedded font data (Liberation + DejaVu) ─────────────────────────────────
+//
+// The faces are embedded as four brotli bundles (one per family, see
+// `scripts/compress-fonts.mjs`) and inflated lazily, once per family, on first use.
+// This cuts the raw .wasm by ~3 MB and its gzip transfer size by ~0.9 MB; the
+// bundles are per family so styles compress against each other. Payload layout
+// before compression: `u32le count | count x u32le length | face bytes ...`.
 
-static LIBERATION_SANS_REGULAR: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSans-Regular.ttf");
-static LIBERATION_SANS_BOLD: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSans-Bold.ttf");
-static LIBERATION_SANS_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSans-Italic.ttf");
-static LIBERATION_SANS_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSans-BoldItalic.ttf");
+/// One brotli-compressed font family bundle that is inflated at most once.
+struct FontBundle {
+    compressed: &'static [u8],
+    cell: OnceLock<Option<(Vec<u8>, Vec<(usize, usize)>)>>,
+}
 
-static LIBERATION_SERIF_REGULAR: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSerif-Regular.ttf");
-static LIBERATION_SERIF_BOLD: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSerif-Bold.ttf");
-static LIBERATION_SERIF_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSerif-Italic.ttf");
-static LIBERATION_SERIF_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationSerif-BoldItalic.ttf");
+impl FontBundle {
+    const fn new(compressed: &'static [u8]) -> Self {
+        Self {
+            compressed,
+            cell: OnceLock::new(),
+        }
+    }
 
-static LIBERATION_MONO_REGULAR: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationMono-Regular.ttf");
-static LIBERATION_MONO_BOLD: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationMono-Bold.ttf");
-static LIBERATION_MONO_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationMono-Italic.ttf");
-static LIBERATION_MONO_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/liberation/LiberationMono-BoldItalic.ttf");
+    /// Inflates the bundle and indexes its faces; `None` if the blob is corrupt.
+    fn inflate(&self) -> Option<(Vec<u8>, Vec<(usize, usize)>)> {
+        let mut payload = Vec::new();
+        if let Err(e) = brotli_decompressor::BrotliDecompress(&mut &*self.compressed, &mut payload)
+        {
+            log::warn!("bundled font bundle failed to inflate: {e}");
+            return None;
+        }
+        let word = |at: usize| -> Option<usize> {
+            let b = payload.get(at..at.checked_add(4)?)?;
+            Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        let count = word(0)?;
+        let mut start = count.checked_mul(4)?.checked_add(4)?;
+        let mut ranges = Vec::with_capacity(count);
+        for i in 0..count {
+            let len = word(4 + 4 * i)?;
+            let end = start.checked_add(len)?;
+            if end > payload.len() {
+                log::warn!("bundled font bundle has an inconsistent header");
+                return None;
+            }
+            ranges.push((start, end));
+            start = end;
+        }
+        Some((payload, ranges))
+    }
+}
+
+/// A face inside a [`FontBundle`] (`idx` is the position in the bundle).
+#[derive(Clone, Copy)]
+struct BundledFace {
+    bundle: &'static FontBundle,
+    idx: usize,
+}
+
+impl BundledFace {
+    /// Returns the TrueType bytes of this face, inflating its bundle on first use.
+    ///
+    /// `None` (with a logged warning) only if the committed bundle is damaged.
+    fn bytes(self) -> Option<&'static [u8]> {
+        let (data, ranges) = self
+            .bundle
+            .cell
+            .get_or_init(|| self.bundle.inflate())
+            .as_ref()?;
+        let (s, e) = *ranges.get(self.idx)?;
+        data.get(s..e)
+    }
+}
+
+static BUNDLE_SANS: FontBundle = FontBundle::new(include_bytes!(
+    "../../assets/fonts/bundles/liberation-sans.br"
+));
+static BUNDLE_SERIF: FontBundle = FontBundle::new(include_bytes!(
+    "../../assets/fonts/bundles/liberation-serif.br"
+));
+static BUNDLE_MONO: FontBundle = FontBundle::new(include_bytes!(
+    "../../assets/fonts/bundles/liberation-mono.br"
+));
+static BUNDLE_DEJAVU: FontBundle =
+    FontBundle::new(include_bytes!("../../assets/fonts/bundles/dejavu-sans.br"));
+
+const fn face(bundle: &'static FontBundle, idx: usize) -> BundledFace {
+    BundledFace { bundle, idx }
+}
+
+const LIBERATION_SANS_REGULAR: BundledFace = face(&BUNDLE_SANS, 0);
+const LIBERATION_SANS_BOLD: BundledFace = face(&BUNDLE_SANS, 1);
+const LIBERATION_SANS_ITALIC: BundledFace = face(&BUNDLE_SANS, 2);
+const LIBERATION_SANS_BOLD_ITALIC: BundledFace = face(&BUNDLE_SANS, 3);
+
+const LIBERATION_SERIF_REGULAR: BundledFace = face(&BUNDLE_SERIF, 0);
+const LIBERATION_SERIF_BOLD: BundledFace = face(&BUNDLE_SERIF, 1);
+const LIBERATION_SERIF_ITALIC: BundledFace = face(&BUNDLE_SERIF, 2);
+const LIBERATION_SERIF_BOLD_ITALIC: BundledFace = face(&BUNDLE_SERIF, 3);
+
+const LIBERATION_MONO_REGULAR: BundledFace = face(&BUNDLE_MONO, 0);
+const LIBERATION_MONO_BOLD: BundledFace = face(&BUNDLE_MONO, 1);
+const LIBERATION_MONO_ITALIC: BundledFace = face(&BUNDLE_MONO, 2);
+const LIBERATION_MONO_BOLD_ITALIC: BundledFace = face(&BUNDLE_MONO, 3);
 
 // Best available fallback for Symbol and ZapfDingbats.
-static DEJAVU_SANS: &[u8] = include_bytes!("../../assets/fonts/dejavu/DejaVuSans.ttf");
+const DEJAVU_SANS: BundledFace = face(&BUNDLE_DEJAVU, 0);
 
 /// Display names of every font family the embedded resolver can render distinctly.
 ///
@@ -136,7 +212,7 @@ pub const EMBEDDED_FONT_FAMILIES: &[&str] = &[
 /// Returns `None` for unknown families and for `symbol`/`zapfdingbats`, which
 /// have no faithful bundled substitute.
 fn embedded_font_bytes_exact(family: &str, bold: bool, italic: bool) -> Option<&'static [u8]> {
-    Some(match (family, bold, italic) {
+    let face: BundledFace = match (family, bold, italic) {
         // Helvetica / Arial family → Liberation Sans
         ("helvetica" | "arial" | "liberationsans" | "helveticaneue" | "arialmt", false, false) => {
             LIBERATION_SANS_REGULAR
@@ -172,7 +248,8 @@ fn embedded_font_bytes_exact(family: &str, bold: bool, italic: bool) -> Option<&
         ("courier" | "couriernew" | "liberationmono", true, true) => LIBERATION_MONO_BOLD_ITALIC,
 
         _ => return None,
-    })
+    };
+    face.bytes()
 }
 
 fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'static [u8]> {
@@ -182,7 +259,7 @@ fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'stati
     // Symbol and ZapfDingbats — best-effort fallback with DejaVu Sans.
     // Unknown family (e.g. CID names like "CIDFont+F1") — DejaVu Sans covers
     // Latin Extended, Vietnamese, Greek, and Cyrillic as a Unicode fallback.
-    Some(DEJAVU_SANS)
+    DEJAVU_SANS.bytes()
 }
 
 /// Strict font lookup used where a wrong substitute is worse than none (PDF/A
@@ -463,5 +540,58 @@ mod tests {
         );
         // Standard fonts should still resolve via the embedded fallback.
         assert!(resolver.resolve("Helvetica", false, false).is_some());
+    }
+
+    /// Every bundled face must inflate to exactly its raw `.ttf` source (guards
+    /// against editing a font without re-running scripts/compress-fonts.mjs).
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bundled_fonts_match_raw_ttf() {
+        let styles = ["Regular", "Bold", "Italic", "BoldItalic"];
+        let mut faces: Vec<(BundledFace, String)> = Vec::new();
+        for (family, bundle) in [
+            ("Sans", &BUNDLE_SANS),
+            ("Serif", &BUNDLE_SERIF),
+            ("Mono", &BUNDLE_MONO),
+        ] {
+            for (i, st) in styles.iter().enumerate() {
+                faces.push((
+                    face(bundle, i),
+                    format!("liberation/Liberation{family}-{st}"),
+                ));
+            }
+        }
+        faces.push((DEJAVU_SANS, "dejavu/DejaVuSans".to_string()));
+        for (f, stem) in faces {
+            let inflated = f.bytes().expect("inflate");
+            assert_eq!(&inflated[..4], &[0, 1, 0, 0], "{stem}: not a TrueType file");
+            let path = format!("{}/assets/fonts/{stem}.ttf", env!("CARGO_MANIFEST_DIR"));
+            if let Ok(raw) = std::fs::read(&path) {
+                assert!(
+                    raw == inflated,
+                    "{stem}: bundle is stale, run scripts/compress-fonts.mjs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn corrupt_bundle_yields_none_not_panic() {
+        static BAD: FontBundle = FontBundle::new(&[1, 2, 3, 4, 5]);
+        assert!(face(&BAD, 0).bytes().is_none());
+        // Valid brotli stream is not needed: an empty slice must also be handled.
+        static EMPTY: FontBundle = FontBundle::new(&[]);
+        assert!(face(&EMPTY, 0).bytes().is_none());
+    }
+
+    #[test]
+    fn bundled_faces_are_cached() {
+        let a = EmbeddedFontResolver.resolve("Helvetica", false, false);
+        assert!(a.is_some() && a == EmbeddedFontResolver.resolve("Helvetica", false, false));
+        let p1 = LIBERATION_SANS_REGULAR.bytes().map(|s| s.as_ptr());
+        let p2 = LIBERATION_SANS_REGULAR.bytes().map(|s| s.as_ptr());
+        assert!(p1.is_some() && p1 == p2);
+        // Styles of one family share a single inflated buffer.
+        assert_ne!(LIBERATION_SANS_BOLD.bytes().map(|s| s.as_ptr()), p1);
     }
 }
