@@ -1,11 +1,5 @@
-/// Public half of the committed TEST keypair (private half:
-/// `tests/fixtures/license/test-ed25519.key`). Used when `PDF_CORE_LICENSE_PUBKEY`
-/// is unset so dev and CI builds compile. Keys signed by the test key are
-/// accepted by such builds, so release builds MUST override it.
-const TEST_PUBKEY_HEX: &str = "e8f73b1da84debdf09a3b17c67ec0920de7dcce5fd6c307029e94a0cc1799a7d";
-
 fn main() {
-    emit_license_pubkey();
+    check_release_key();
 
     link_wasi_libc();
 }
@@ -55,102 +49,38 @@ fn link_wasi_libc() {
     println!("cargo:rustc-link-lib=static:-bundle=c");
 }
 
-/// Resolves the Ed25519 license verification key and writes it as a `[u8; 32]`
-/// const to `$OUT_DIR/license_pubkey.rs`.
+/// Guards against shipping a crate/WASM that cannot (or must not) verify real keys.
 ///
-/// `PDF_CORE_LICENSE_PUBKEY` accepts 64 hex chars or base64/base64url (32 bytes).
-/// When unset the TEST public key is used, unless
-/// `PDF_CORE_REQUIRE_LICENSE_PUBKEY=1` (set by the publish workflow), which makes
-/// the build fail instead. Only a public key is ever embedded.
-fn emit_license_pubkey() {
-    println!("cargo:rerun-if-env-changed=PDF_CORE_LICENSE_PUBKEY");
-    println!("cargo:rerun-if-env-changed=PDF_CORE_REQUIRE_LICENSE_PUBKEY");
-    let raw = std::env::var("PDF_CORE_LICENSE_PUBKEY")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    let required = std::env::var("PDF_CORE_REQUIRE_LICENSE_PUBKEY")
-        .map(|v| v == "1")
-        .unwrap_or(false);
-    let (bytes, is_test) = match raw {
-        Some(v) => match parse_pubkey(&v) {
-            Some(b) => {
-                let t = b == parse_hex(TEST_PUBKEY_HEX).unwrap_or_default();
-                (b, t)
-            }
-            None => {
-                panic!("PDF_CORE_LICENSE_PUBKEY must be a 32-byte Ed25519 public key (64 hex chars or base64)")
-            }
-        },
-        None => {
-            if required {
-                panic!("PDF_CORE_REQUIRE_LICENSE_PUBKEY=1 but PDF_CORE_LICENSE_PUBKEY is not set");
-            }
-            if std::env::var("PROFILE")
-                .map(|p| p == "release")
-                .unwrap_or(false)
-            {
-                println!(
-                    "cargo:warning=PDF_CORE_LICENSE_PUBKEY not set: embedding the TEST license public key (do not ship)"
-                );
-            }
-            (parse_hex(TEST_PUBKEY_HEX).unwrap_or_default(), true)
-        }
-    };
-    if required && is_test {
-        panic!("PDF_CORE_REQUIRE_LICENSE_PUBKEY=1 but the test license public key was supplied");
+/// The release public key is committed in `src/license/release_pubkey.rs` (all
+/// zero until the maintainer generates the pair). When
+/// `PDF_CORE_REQUIRE_RELEASE_KEY=1` is set, or the crate is being built inside
+/// `target/package/` (i.e. by `cargo publish`/`cargo package`), the build fails if
+/// that key is still the placeholder or if the test-key feature is enabled.
+fn check_release_key() {
+    println!("cargo:rerun-if-env-changed=PDF_CORE_REQUIRE_RELEASE_KEY");
+    println!("cargo:rerun-if-changed=src/license/release_pubkey.rs");
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let packaging = dir.replace('\\', "/").contains("target/package/");
+    let required = packaging
+        || std::env::var("PDF_CORE_REQUIRE_RELEASE_KEY")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+    if !required {
+        return;
     }
-    let list: Vec<String> = bytes.iter().map(|b| format!("0x{b:02x}")).collect();
-    let src = format!(
-        "/// Ed25519 license verification key (build-time).\npub(super) const LICENSE_PUBKEY: [u8; 32] = [{}];\n/// True when the embedded key is the public TEST key.\npub(super) const LICENSE_PUBKEY_IS_TEST: bool = {};\n",
-        list.join(", "),
-        is_test
-    );
-    let out = std::env::var("OUT_DIR").unwrap_or_default();
-    if std::fs::write(format!("{out}/license_pubkey.rs"), src).is_err() {
-        panic!("cannot write license_pubkey.rs");
+    if std::env::var_os("CARGO_FEATURE_LICENSE_TEST_KEY").is_some() {
+        panic!("license-test-key must not be enabled for a release/publish build");
     }
-}
-
-fn parse_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || !s.is_ascii() {
-        return None;
+    let src = std::fs::read_to_string("src/license/release_pubkey.rs").unwrap_or_default();
+    let nonzero = src
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|t| t.strip_prefix("0x"))
+        .filter(|t| t.len() == 2 && u8::from_str_radix(t, 16).map(|v| v != 0).unwrap_or(false))
+        .count();
+    if nonzero == 0 {
+        panic!(
+            "src/license/release_pubkey.rs is still the all-zero placeholder: generate the release \
+             key pair (keygen --generate-keypair) and commit its public key before publishing"
+        );
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
-        .collect()
-}
-
-fn parse_pubkey(s: &str) -> Option<Vec<u8>> {
-    let bytes = if s.len() == 64 {
-        parse_hex(s)
-    } else {
-        decode_b64(s)
-    }?;
-    (bytes.len() == 32).then_some(bytes)
-}
-
-/// Minimal base64 / base64url decoder (padding optional).
-fn decode_b64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in s.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        } as u32;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
 }

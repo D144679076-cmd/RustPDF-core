@@ -120,6 +120,8 @@ pub enum LicenseErrorKind {
     DomainUnavailable,
     /// A license is already active in this process.
     AlreadyActivated,
+    /// This build embeds only the placeholder release key, so no key can verify.
+    NoReleaseKey,
 }
 
 impl LicenseErrorKind {
@@ -133,6 +135,7 @@ impl LicenseErrorKind {
             LicenseErrorKind::WrongDomain => "wrong_domain",
             LicenseErrorKind::DomainUnavailable => "domain_unavailable",
             LicenseErrorKind::AlreadyActivated => "already_activated",
+            LicenseErrorKind::NoReleaseKey => "no_release_key",
         }
     }
 }

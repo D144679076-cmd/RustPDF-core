@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 // Artifact check for the license key split (G7).
 //
-//   node scripts/check-license-artifact.mjs <file.wasm|binary> [more files...]
-//        [--pubkey-hex <64 hex>]   expected public key (default: the TEST public key)
-//        [--package-list]          also run `cargo package --list` and assert no private key ships
+//   node scripts/check-license-artifact.mjs <file.wasm|binary>... (--test-build | --release)
+//        [--allow-placeholder] [--forbid-hex <hex>] [--package-list]
 //
-// Asserts that every given artifact
-//   * does NOT contain the committed TEST private key (32-byte seed, the 64-byte
-//     expanded secret key seed||pk, or their hex spellings), and
-//   * DOES contain the 32 raw public-key bytes.
-// Release builds are checked with --pubkey-hex <release public key>; the maintainer's
-// real private key is never needed here (only the test key is looked for, plus any
-// `--forbid-hex <hex>` value you pass).
+// Always asserts every artifact does NOT contain the committed TEST private key
+// (32-byte seed, 64-byte seed||pk, or their hex spellings).
+//
+//   --test-build  dev/e2e builds (make ... LICENSE_TEST=1): the TEST public key must be present.
+//   --release     shipped builds: the TEST public key must be ABSENT and the committed release
+//                 public key (src/license/release_pubkey.rs) must be present. A still-all-zero
+//                 placeholder fails unless --allow-placeholder (a build that fails closed).
+//   --package-list also runs `cargo package --list` and asserts no key files ship.
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -23,9 +23,9 @@ const opt = (name) => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
 };
-const files = args.filter((a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--'));
-if (files.length === 0) {
-  console.error('usage: check-license-artifact.mjs <artifact...> [--pubkey-hex H] [--forbid-hex H] [--package-list]');
+const files = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--forbid-hex');
+if (files.length === 0 && !args.includes('--release') && !args.includes('--package-list')) {
+  console.error('usage: check-license-artifact.mjs <artifact...> (--test-build | --release) [--allow-placeholder] [--forbid-hex H] [--package-list]');
   process.exit(2);
 }
 
@@ -37,9 +37,27 @@ const priv = createPrivateKey({
   type: 'pkcs8',
 });
 const testPub = createPublicKey(priv).export({ format: 'der', type: 'spki' }).subarray(12);
-const pubHex = opt('--pubkey-hex') ?? testPub.toString('hex');
-const pub = Buffer.from(pubHex, 'hex');
-if (pub.length !== 32) throw new Error('--pubkey-hex must be 32 bytes');
+const testMode = args.includes('--test-build');
+const releaseMode = args.includes('--release');
+if (testMode === releaseMode) {
+  console.error('pass exactly one of --test-build or --release');
+  process.exit(2);
+}
+let releasePub = null;
+if (releaseMode) {
+  const src = readFileSync(`${root}/src/license/release_pubkey.rs`, 'utf8');
+  const bytes = [...src.matchAll(/0x([0-9a-fA-F]{2})/g)].map((m) => parseInt(m[1], 16));
+  if (bytes.length !== 32) throw new Error('cannot parse release_pubkey.rs');
+  releasePub = Buffer.from(bytes);
+  if (releasePub.every((b) => b === 0) && !args.includes('--allow-placeholder')) {
+    console.error('FAIL release public key is still the all-zero placeholder (src/license/release_pubkey.rs)');
+    process.exit(1);
+  }
+  if (releasePub.equals(testPub)) {
+    console.error('FAIL release public key equals the TEST public key');
+    process.exit(1);
+  }
+}
 
 const forbidden = [
   ['test private seed (raw)', seed],
@@ -58,15 +76,22 @@ for (const f of files) {
       failed = true;
     }
   }
-  if (opt('--pubkey-hex') && !pub.equals(testPub) && data.includes(testPub)) {
-    console.error(`FAIL ${f}: release artifact embeds the TEST public key`);
-    failed = true;
-  }
-  if (!data.includes(pub)) {
-    console.error(`FAIL ${f}: public key ${pubHex} not found`);
-    failed = true;
+  if (testMode) {
+    if (data.includes(testPub)) console.log(`ok   ${f}: TEST public key present, no private key material`);
+    else {
+      console.error(`FAIL ${f}: TEST public key not found`);
+      failed = true;
+    }
   } else {
-    console.log(`ok   ${f}: public key present, no private key material`);
+    if (data.includes(testPub)) {
+      console.error(`FAIL ${f}: release artifact embeds the TEST public key`);
+      failed = true;
+    }
+    if (!releasePub.every((b) => b === 0) && !data.includes(releasePub)) {
+      console.error(`FAIL ${f}: release public key not found`);
+      failed = true;
+    }
+    if (!failed) console.log(`ok   ${f}: no test key material; release key ${releasePub.every((b) => b === 0) ? '(placeholder, fails closed)' : 'present'}`);
   }
 }
 

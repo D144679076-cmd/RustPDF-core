@@ -1,22 +1,26 @@
 .PHONY: wasm wasm-no-render wasm-render-no-js wasm-viewer wasm-sdk wasm-sdk-no-js check-size check-license-artifact
 
+# LICENSE_TEST=1 embeds the public TEST license key (dev/e2e builds only). Never set
+# it for release artifacts: without it the committed release key is used.
+LIC_FEAT := $(if $(LICENSE_TEST),$(shell echo ,license-test-key),)
+
 WASM_PACK := $(shell which wasm-pack 2>/dev/null || echo ~/.cargo/bin/wasm-pack)
 
 # ── Development builds (web-editor) ──────────────────────────────────────────
 
 wasm:
 	$(WASM_PACK) build --target web -d ../web-editor/src/pkg \
-	  -- --features wasm-render --no-default-features
+	  -- --features wasm-render$(LIC_FEAT) --no-default-features
 
 # Web-editor build WITHOUT the JS-actions engine (no QuickJS C layer) —
 # links on wasm32-unknown-unknown and is ~1 MB smaller. Preferred for e2e.
 wasm-render-no-js:
 	$(WASM_PACK) build --target web -d ../web-editor/src/pkg \
-	  -- --features wasm-render-no-js --no-default-features
+	  -- --features wasm-render-no-js$(LIC_FEAT) --no-default-features
 
 wasm-no-render:
 	$(WASM_PACK) build --target web -d ../web-editor/src/pkg \
-	  -- --features wasm --no-default-features
+	  -- --features wasm$(LIC_FEAT) --no-default-features
 
 # ── Publishable package builds ────────────────────────────────────────────────
 
@@ -35,13 +39,13 @@ wasm-sdk:
 	$(WASM_PACK) build --target web \
 	  --out-dir ../packages/sdk/pkg \
 	  --out-name pdf_core \
-	  -- --features wasm-render --no-default-features
+	  -- --features wasm-render$(LIC_FEAT) --no-default-features
 
 # SDK type/build dependency (no JS engine, links on wasm32-unknown-unknown)
 # → pdf-editor-rust-core/pkg/ (referenced by packages/sdk via file:).
 wasm-sdk-no-js:
 	$(WASM_PACK) build --target web -d pkg \
-	  -- --features wasm-render-no-js --no-default-features
+	  -- --features wasm-render-no-js$(LIC_FEAT) --no-default-features
 
 # ── Size verification ─────────────────────────────────────────────────────────
 # Brotli targets: viewer < 500 KB compressed, sdk < 1.2 MB compressed.
@@ -60,4 +64,4 @@ check-size:
 # G7: assert the built WASM embeds only the license PUBLIC key (and that the crate
 # package ships no private key). Run after `make wasm-sdk-no-js`.
 check-license-artifact:
-	node scripts/check-license-artifact.mjs pkg/pdf_core_bg.wasm --package-list
+	node scripts/check-license-artifact.mjs pkg/pdf_core_bg.wasm $(if $(LICENSE_TEST),--test-build,--release --allow-placeholder) --package-list

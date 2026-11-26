@@ -224,18 +224,44 @@ fn issuer_rejects_bad_inputs() {
 }
 
 #[test]
-fn public_validate_matches_embedded_key() {
+fn test_builds_verify_against_the_test_key() {
+    // Unit tests (and `license-test-key` builds) select the test key and accept
+    // test-signed keys.
+    assert!(uses_test_public_key());
+    assert_eq!(public_key_bytes(), test_pk());
     let key = test_license_key(Tier::Pro, 0, "Acme", &[]);
-    if uses_test_public_key() {
-        assert_eq!(public_key_bytes(), test_pk());
-        assert!(validate_license_key(&key).is_ok());
-        assert!(validate_license_key_with_time(&key, 0).is_ok());
-    } else {
-        assert_eq!(
-            kind_of(validate_license_key(&key)),
-            LicenseErrorKind::BadSignature
-        );
-    }
+    assert!(validate_license_key(&key).is_ok());
+    assert!(validate_license_key_with_time(&key, 0).is_ok());
+}
+
+#[test]
+fn release_key_is_never_the_test_key() {
+    assert_ne!(release_pubkey::RELEASE_PUBKEY, test_pk());
+}
+
+#[test]
+fn placeholder_is_detected_and_fails_closed() {
+    assert!(is_placeholder(&[0u8; 32]));
+    assert!(!is_placeholder(&test_pk()));
+    // The error a non-test build with the placeholder key returns for ANY key,
+    // including a validly test-signed one.
+    let key = test_license_key(Tier::Enterprise, 0, "Mallory", &[]);
+    let err = no_release_key();
+    assert!(matches!(
+        err,
+        PdfError::License {
+            kind: LicenseErrorKind::NoReleaseKey,
+            ..
+        }
+    ));
+    assert!(err.to_string().starts_with("[license:no_release_key]"));
+    // ... and a placeholder (all-zero) key cannot verify anything: verify_key with
+    // the zero key rejects the test-signed key as a bad signature, never accepts it.
+    assert!(check_with(&[0u8; 32], &key).is_err());
+}
+
+fn check_with(pk: &[u8; 32], key: &str) -> Result<License> {
+    verify_key(pk, key, 0, false, &|| None)
 }
 
 #[test]
