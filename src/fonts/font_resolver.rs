@@ -90,10 +90,13 @@ pub unsafe extern "C" fn pdf_register_font(
 // bundles are per family so styles compress against each other. Payload layout
 // before compression: `u32le count | count x u32le length | face bytes ...`.
 
+/// Inflated bundle payload plus the `(start, end)` byte range of each face.
+type InflatedBundle = (Vec<u8>, Vec<(usize, usize)>);
+
 /// One brotli-compressed font family bundle that is inflated at most once.
 struct FontBundle {
     compressed: &'static [u8],
-    cell: OnceLock<Option<(Vec<u8>, Vec<(usize, usize)>)>>,
+    cell: OnceLock<Option<InflatedBundle>>,
 }
 
 impl FontBundle {
@@ -105,7 +108,7 @@ impl FontBundle {
     }
 
     /// Inflates the bundle and indexes its faces; `None` if the blob is corrupt.
-    fn inflate(&self) -> Option<(Vec<u8>, Vec<(usize, usize)>)> {
+    fn inflate(&self) -> Option<InflatedBundle> {
         let mut payload = Vec::new();
         if let Err(e) = brotli_decompressor::BrotliDecompress(&mut &*self.compressed, &mut payload)
         {

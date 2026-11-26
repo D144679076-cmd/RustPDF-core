@@ -149,10 +149,12 @@ wasm-core = ["dep:wasm-bindgen", "dep:js-sys", "dep:console_log", "dep:console_e
 # Full WASM bridge (incl. the JS engine — QuickJS C layer needs a C sysroot
 # such as wasi-sdk when building for wasm32-unknown-unknown).
 wasm = ["wasm-core", "js-actions"]
-# WASM bridge with page rendering included (adds ~800 KB to the WASM binary).
+# WASM bridge with page rendering included (render pulls in tiny-skia, rustybuzz, the
+# bundled fonts and CMaps; see docs/guide/wasm-bundle-size.md for measured sizes).
 wasm-render = ["wasm", "render"]
 # WASM bridge WITHOUT the JS-actions engine: excludes the QuickJS C layer so it
-# links on wasm32-unknown-unknown (which has no C libc) and is ~1 MB smaller.
+# links on wasm32-unknown-unknown (which has no C libc) and is ~0.8 MB smaller raw
+# (measured 2026-11-26: 7.21 MB vs 6.42 MB).
 # Used by the web editor, which does not expose the JS engine API.
 wasm-no-js = ["wasm-core"]
 wasm-render-no-js = ["wasm-no-js", "render"]

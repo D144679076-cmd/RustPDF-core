@@ -1,0 +1,50 @@
+{
+  "_comment": "Budgets = measured size +5% (gzip -9 / brotli q11 via node zlib), set 2026-11-26 from the measured values in .doc/wasm-bundle-size-2026-11-26.md. Raise only with a measured reason.",
+  "builds": {
+    "viewer": {
+      "files": [
+        {
+          "path": "../packages/viewer/pkg/pdf_core_viewer_bg.wasm",
+          "budget": {
+            "raw": 5250000,
+            "gzip": 3780000,
+            "brotli": 3490000
+          }
+        },
+        {
+          "path": "../packages/viewer/pkg/pdf_core_viewer.js"
+        }
+      ]
+    },
+    "sdk": {
+      "files": [
+        {
+          "path": "../packages/sdk/pkg/pdf_core_bg.wasm",
+          "budget": {
+            "raw": 7575000,
+            "gzip": 4685000,
+            "brotli": 4120000
+          }
+        },
+        {
+          "path": "../packages/sdk/pkg/pdf_core.js"
+        }
+      ]
+    },
+    "sdk-no-js": {
+      "files": [
+        {
+          "path": "pkg/pdf_core_bg.wasm",
+          "budget": {
+            "raw": 6745000,
+            "gzip": 4340000,
+            "brotli": 3865000
+          }
+        },
+        {
+          "path": "pkg/pdf_core.js"
+        }
+      ]
+    }
+  }
+}

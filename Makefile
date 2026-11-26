@@ -1,10 +1,20 @@
-.PHONY: wasm wasm-no-render wasm-render-no-js wasm-viewer wasm-sdk wasm-sdk-no-js check-size check-license-artifact
+.PHONY: wasm wasm-no-render wasm-render-no-js wasm-viewer wasm-sdk wasm-sdk-no-js check-size measure-size check-license-artifact
 
 # LICENSE_TEST=1 embeds the public TEST license key (dev/e2e builds only). Never set
 # it for release artifacts: without it the committed release key is used.
 LIC_FEAT := $(if $(LICENSE_TEST),$(shell echo ,license-test-key),)
 
 WASM_PACK := $(shell which wasm-pack 2>/dev/null || echo ~/.cargo/bin/wasm-pack)
+
+# Opt-in size-optimised build (make wasm-viewer WASM_SMALL=1). NOT the default and not
+# what the published sizes use: opt-level=z + LTO shrinks the viewer wasm a further
+# ~11% raw / ~4% brotli but renders ~65% slower (measured 2026-11-26, see
+# .doc/wasm-bundle-size-2026-11-26.md). Env-scoped, so native builds are unaffected.
+ifdef WASM_SMALL
+export CARGO_PROFILE_RELEASE_OPT_LEVEL := z
+export CARGO_PROFILE_RELEASE_LTO := true
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS := 1
+endif
 
 # ── Development builds (web-editor) ──────────────────────────────────────────
 
@@ -13,7 +23,7 @@ wasm:
 	  -- --features wasm-render$(LIC_FEAT) --no-default-features
 
 # Web-editor build WITHOUT the JS-actions engine (no QuickJS C layer) —
-# links on wasm32-unknown-unknown and is ~1 MB smaller. Preferred for e2e.
+# links on wasm32-unknown-unknown and is ~0.8 MB smaller raw. Preferred for e2e.
 wasm-render-no-js:
 	$(WASM_PACK) build --target web -d ../web-editor/src/pkg \
 	  -- --features wasm-render-no-js$(LIC_FEAT) --no-default-features
@@ -48,18 +58,18 @@ wasm-sdk-no-js:
 	  -- --features wasm-render-no-js$(LIC_FEAT) --no-default-features
 
 # ── Size verification ─────────────────────────────────────────────────────────
-# Brotli targets: viewer < 500 KB compressed, sdk < 1.2 MB compressed.
+# Measured (raw / gzip -9 / brotli q11) against the budgets in
+# scripts/wasm-size-budget.json (= measured size +5%). Uses node's built-in zlib, so
+# no `brotli` binary is needed. SIZE_BUILDS selects which builds must exist
+# (default: the two publish artifacts; add sdk-no-js after `make wasm-sdk-no-js`).
+SIZE_BUILDS ?= viewer,sdk
 
 check-size:
-	@echo "=== viewer ==="
-	@ls -lh ../packages/viewer/pkg/*.wasm
-	@echo "=== sdk ==="
-	@ls -lh ../packages/sdk/pkg/*.wasm
-	@command -v brotli >/dev/null 2>&1 && { \
-	  echo "--- brotli compressed sizes ---"; \
-	  brotli --quality=11 ../packages/viewer/pkg/pdf_core_viewer_bg.wasm -c | wc -c; \
-	  brotli --quality=11 ../packages/sdk/pkg/pdf_core_bg.wasm -c | wc -c; \
-	} || echo "(brotli not installed — skipping compressed size check)"
+	node scripts/wasm-size.mjs --check --only=$(SIZE_BUILDS)
+
+# Report-only: measure every build that exists, no budget enforcement.
+measure-size:
+	node scripts/wasm-size.mjs
 
 # G7: assert the built WASM embeds only the license PUBLIC key (and that the crate
 # package ships no private key). Run after `make wasm-sdk-no-js`.
