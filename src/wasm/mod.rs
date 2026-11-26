@@ -1,7 +1,7 @@
 //! WASM bridge — `#[wasm_bindgen]` wrappers for JavaScript integration.
 //!
 //! Enabled by the `wasm-core` (full) or `wasm-viewer` (read-only subset) Cargo feature.  `wasm-pack build --features wasm`
-//! produces the `pkg/` directory with `pdf_core.js` and `pdf_core_bg.wasm`.
+//! produces the `pkg/` directory with `rectopdf.js` and `rectopdf_bg.wasm`.
 //!
 //! Enable `wasm-render` instead to also include page rendering.
 //! Enable `wasm-viewer` for a read-only build (no editor, writer, forms, or crypto).
@@ -31,9 +31,9 @@ use wasm_bindgen::prelude::*;
 /// installs a panic hook so Rust panics appear as readable `console.error`
 /// messages instead of a generic "unreachable executed".
 ///
-/// Call this **once** from JavaScript before any other pdf-core APIs:
+/// Call this **once** from JavaScript before any other Recto APIs:
 /// ```js
-/// import init, { init_logging } from './pkg/pdf_core.js';
+/// import init, { init_logging } from './pkg/rectopdf.js';
 /// await init();
 /// init_logging();
 /// ```
@@ -42,7 +42,7 @@ pub fn init_logging() {
     console_error_panic_hook::set_once();
     // Ignore if logger was already set (e.g. hot-reload calling this twice).
     let _ = console_log::init_with_level(log::Level::Debug);
-    log::info!("[pdf-core] logging initialised (level=debug)");
+    log::info!("[recto] logging initialised (level=debug)");
 }
 
 // ---------------------------------------------------------------------------

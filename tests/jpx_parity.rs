@@ -5,7 +5,7 @@
 //! is a raw codestream; the matching `.raw` is the reference 8-bit
 //! interleaved decode. Reversible coding → pixel-exact parity required.
 
-use pdf_core::parser::jpx;
+use rectopdf::parser::jpx;
 
 fn fixture(name: &str) -> (Vec<u8>, Vec<u8>) {
     let base = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);

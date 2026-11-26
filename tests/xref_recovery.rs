@@ -7,7 +7,7 @@
 //! - `no_xref.pdf`           — XRef table, `startxref` and `trailer` all
 //!   missing; full body-scan reconstruction is the only path.
 
-use pdf_core::{PdfDocument, PdfObject};
+use rectopdf::{PdfDocument, PdfObject};
 
 #[test]
 fn recovers_stale_startxref() {

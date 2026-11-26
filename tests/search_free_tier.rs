@@ -2,8 +2,8 @@
 //! activates a license, and the library is compiled without `cfg(test)`, so
 //! `license::require` is enforced for real.
 
-use pdf_core::text::{search_document, search_page};
-use pdf_core::PdfDocument;
+use rectopdf::text::{search_document, search_page};
+use rectopdf::PdfDocument;
 
 fn multipage() -> PdfDocument {
     let data = include_bytes!("fixtures/multipage.pdf").to_vec();
@@ -14,8 +14,8 @@ fn multipage() -> PdfDocument {
 #[test]
 fn free_tier_is_active() {
     assert_eq!(
-        pdf_core::license::current_tier(),
-        pdf_core::license::Tier::Free
+        rectopdf::license::current_tier(),
+        rectopdf::license::Tier::Free
     );
 }
 
@@ -35,7 +35,7 @@ fn search_page_works_on_free_tier() {
 #[cfg(feature = "search")]
 #[test]
 fn regex_search_works_on_free_tier() {
-    use pdf_core::text::{search_document_regex, search_page_regex};
+    use rectopdf::text::{search_document_regex, search_page_regex};
     let doc = multipage();
     assert!(!search_document_regex(&doc, r"Page \d", true)
         .expect("regex search must not be gated")
@@ -48,6 +48,6 @@ fn regex_search_works_on_free_tier() {
 #[cfg(feature = "crypto")]
 #[test]
 fn other_pro_gates_still_enforced_on_free_tier() {
-    use pdf_core::license::{require, Tier};
+    use rectopdf::license::{require, Tier};
     assert!(require(Tier::Pro, "x").is_err());
 }

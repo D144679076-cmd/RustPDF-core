@@ -20,12 +20,12 @@ pub struct WasmDocument {
 impl WasmDocument {
     /// Parse PDF bytes into a document.
     pub fn parse(bytes: &[u8]) -> Result<WasmDocument, JsError> {
-        log::info!("[pdf-core] WasmDocument::parse — {} bytes", bytes.len());
+        log::info!("[recto] WasmDocument::parse — {} bytes", bytes.len());
         let doc = crate::parser::objects::PdfDocument::parse(bytes.to_vec()).map_err(|e| {
-            log::error!("[pdf-core] WasmDocument::parse failed: {}", e);
+            log::error!("[recto] WasmDocument::parse failed: {}", e);
             JsError::new(&e.to_string())
         })?;
-        log::info!("[pdf-core] WasmDocument::parse — ok");
+        log::info!("[recto] WasmDocument::parse — ok");
         Ok(WasmDocument { doc })
     }
 

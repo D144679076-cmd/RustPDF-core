@@ -5,7 +5,7 @@
 //! ## Quick start
 //!
 //! ```rust,ignore
-//! use pdf_core::{PdfDocument, render::{render_page, render_tile, tile::TileRect}};
+//! use rectopdf::{PdfDocument, render::{render_page, render_tile, tile::TileRect}};
 //!
 //! let doc = PdfDocument::parse(bytes)?;
 //! let page = /* get Page from Catalog */;

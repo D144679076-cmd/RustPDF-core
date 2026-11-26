@@ -1,12 +1,12 @@
-// pdf_core.udl — uniffi Universal Definition Language file
+// rectopdf.udl — uniffi Universal Definition Language file
 //
 // Generate Swift bindings:
-//   uniffi-bindgen generate src/ffi/pdf_core.udl --language swift
+//   uniffi-bindgen generate src/ffi/rectopdf.udl --language swift
 //
 // Generate Kotlin bindings:
-//   uniffi-bindgen generate src/ffi/pdf_core.udl --language kotlin
+//   uniffi-bindgen generate src/ffi/rectopdf.udl --language kotlin
 
-namespace pdf_core {
+namespace rectopdf {
     /// Parse a PDF from raw bytes. Returns a document handle or throws PdfError.
     [Throws=PdfError]
     PdfDocument parse_document(bytes data);

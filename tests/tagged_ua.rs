@@ -5,9 +5,9 @@
 
 #![cfg(feature = "ua")]
 
-use pdf_core::compliance::{validate_pdfua_1, validate_pdfua_2, PdfUaViolation};
-use pdf_core::document::structure::parse_struct_tree;
-use pdf_core::parser::objects::{PdfDocument, PdfObject};
+use rectopdf::compliance::{validate_pdfua_1, validate_pdfua_2, PdfUaViolation};
+use rectopdf::document::structure::parse_struct_tree;
+use rectopdf::parser::objects::{PdfDocument, PdfObject};
 
 fn load_fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);

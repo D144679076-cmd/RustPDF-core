@@ -1,10 +1,10 @@
 //! The committed TEST Ed25519 key pair (see `tests/fixtures/license/README.md`).
 //!
 //! Test-only: compiled for unit tests and the `license-test-key` feature (turned
-//! on for `cargo test` via a self dev-dependency). Dev builds without
-//! `PDF_CORE_LICENSE_PUBKEY` embed the matching public key, so test keys verify
-//! there. Release builds embed a different, maintainer-held public key and never
-//! compile this module.
+//! on for `cargo test` via a self dev-dependency). Builds with `license-test-key`
+//! (dev/e2e WASM via `make ... LICENSE_TEST=1`) embed the matching public key, so
+//! test keys verify there. Release builds embed the committed release public key
+//! (`release_pubkey.rs`) and never compile this module.
 
 use ed25519_compact::KeyPair;
 

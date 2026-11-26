@@ -10,9 +10,9 @@
 
 #![cfg(all(feature = "render", feature = "writer"))]
 
-use pdf_core::editor::build_text_model;
-use pdf_core::render::{render_tile_content, TileRect};
-use pdf_core::{document::catalog::Catalog, document::page::Page, PdfDocument};
+use rectopdf::editor::build_text_model;
+use rectopdf::render::{render_tile_content, TileRect};
+use rectopdf::{document::catalog::Catalog, document::page::Page, PdfDocument};
 use std::path::PathBuf;
 
 fn load(name: &str) -> PdfDocument {

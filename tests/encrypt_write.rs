@@ -9,15 +9,15 @@
 
 #![cfg(all(feature = "crypto", feature = "writer"))]
 
-use pdf_core::document::catalog::Catalog;
-use pdf_core::parser::objects::{PdfDocument, PdfObject};
-use pdf_core::writer::encrypt::{EncryptOptions, WriteAlgorithm};
+use rectopdf::document::catalog::Catalog;
+use rectopdf::parser::objects::{PdfDocument, PdfObject};
+use rectopdf::writer::encrypt::{EncryptOptions, WriteAlgorithm};
 
 /// Activate an Enterprise license once for the process so the gated
 /// encryption path passes the license check. Idempotent.
 fn ensure_enterprise_license() {
-    use pdf_core::license::test_key::encode_license_key;
-    use pdf_core::license::{activate, validate_license_key, Tier};
+    use rectopdf::license::test_key::encode_license_key;
+    use rectopdf::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Enterprise, 0, "integration-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license); // ignore error if already activated
@@ -65,7 +65,7 @@ fn encrypt_and_parse(
     options: EncryptOptions,
     password: &str,
 ) -> (PdfDocument, Vec<u8>) {
-    let mut editor = pdf_core::editor::PdfEditor::open(source).expect("open");
+    let mut editor = rectopdf::editor::PdfEditor::open(source).expect("open");
     ensure_enterprise_license();
     editor.set_encryption(options).expect("set_encryption");
     assert!(editor.encryption_pending());
@@ -194,12 +194,12 @@ fn fresh_encryption_owner_password_works() {
 #[test]
 fn permissions_bit_reaches_the_encrypt_dict() {
     let source = fixture("text_columns.pdf");
-    let mut editor = pdf_core::editor::PdfEditor::open(source).expect("open");
+    let mut editor = rectopdf::editor::PdfEditor::open(source).expect("open");
     ensure_enterprise_license();
     editor
         .set_encryption(EncryptOptions {
             user_password: "secret".to_owned(),
-            permissions: pdf_core::crypto::handler::Permissions::default(), // nothing allowed
+            permissions: rectopdf::crypto::handler::Permissions::default(), // nothing allowed
             algorithm: WriteAlgorithm::Aes256R6,
             ..Default::default()
         })
@@ -220,7 +220,7 @@ fn permissions_bit_reaches_the_encrypt_dict() {
         .get("P")
         .and_then(|v| v.as_integer())
         .expect("/P integer") as i32;
-    let perms = pdf_core::crypto::handler::parse_permissions(p);
+    let perms = rectopdf::crypto::handler::parse_permissions(p);
     assert!(!perms.can_print);
     assert!(!perms.can_copy_text);
 }
@@ -233,7 +233,7 @@ fn save_new_reencrypts_existing_encrypted_document() {
     let original_doc = PdfDocument::parse_with_password(source.clone(), b"test").unwrap();
     let original_bodies = all_stream_bodies(&original_doc);
 
-    let mut editor = pdf_core::editor::PdfEditor::open_with_password(source, b"test").unwrap();
+    let mut editor = rectopdf::editor::PdfEditor::open_with_password(source, b"test").unwrap();
     assert!(!editor.encryption_pending());
     let out = editor.save_new().expect("save_new");
 
@@ -253,7 +253,7 @@ fn fresh_encryption_replaces_source_encryption() {
     let original_doc = PdfDocument::parse_with_password(source.clone(), b"test").unwrap();
     let original_bodies = all_stream_bodies(&original_doc);
 
-    let mut editor = pdf_core::editor::PdfEditor::open_with_password(source, b"test").unwrap();
+    let mut editor = rectopdf::editor::PdfEditor::open_with_password(source, b"test").unwrap();
     editor
         .set_encryption(EncryptOptions {
             user_password: "new-secret".to_owned(),
@@ -299,7 +299,7 @@ fn mutool_external_sanity() {
         (WriteAlgorithm::Aes256R6, "p4_aes256.pdf"),
     ] {
         let source = fixture("text_columns.pdf");
-        let mut editor = pdf_core::editor::PdfEditor::open(source).expect("open");
+        let mut editor = rectopdf::editor::PdfEditor::open(source).expect("open");
         ensure_enterprise_license();
         editor
             .set_encryption(EncryptOptions {

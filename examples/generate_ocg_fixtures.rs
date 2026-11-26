@@ -16,8 +16,8 @@
 //! - `ocg-ocmd.pdf` — the blue rectangle is gated by an `/OCMD` (Any) over
 //!   both groups so toggling `Red` alone hides it.
 
-use pdf_core::parser::objects::{PdfDict, PdfObject};
-use pdf_core::writer::{EmitVersion, PdfWriter};
+use rectopdf::parser::objects::{PdfDict, PdfObject};
+use rectopdf::writer::{EmitVersion, PdfWriter};
 
 /// Page content with two marked-content rectangles (`/LRed`, `/LBlue`).
 const CONTENT: &[u8] = b"/OC /LRed BDC\n1 0 0 rg 20 20 100 100 re f\nEMC\n/OC /LBlue BDC\n0 0 1 rg 150 20 100 100 re f\nEMC\n";
@@ -86,7 +86,7 @@ fn oc_props_dict(red: u32, blue: u32, off_blue: bool, locked_blue: bool, ocmd: b
     d
 }
 
-fn build(off_blue: bool, locked_blue: bool, ocmd: bool) -> pdf_core::Result<Vec<u8>> {
+fn build(off_blue: bool, locked_blue: bool, ocmd: bool) -> rectopdf::Result<Vec<u8>> {
     let mut writer = PdfWriter::new();
     writer.set_emit_version(EmitVersion::V2_0);
 
@@ -138,7 +138,7 @@ fn build(off_blue: bool, locked_blue: bool, ocmd: bool) -> pdf_core::Result<Vec<
     }));
 
     let content_id = writer.add_object(PdfObject::Stream(Box::new(
-        pdf_core::writer::streams::make_raw_stream(CONTENT.to_vec(), {
+        rectopdf::writer::streams::make_raw_stream(CONTENT.to_vec(), {
             let mut d = PdfDict::new();
             d.insert(
                 "Length".to_owned(),
@@ -206,7 +206,7 @@ fn write(name: &str, bytes: &[u8]) {
     println!("{name}  ({} bytes)", bytes.len());
 }
 
-fn main() -> pdf_core::Result<()> {
+fn main() -> rectopdf::Result<()> {
     write("ocg-layers.pdf", &build(true, false, false)?);
     write("ocg-layers-locked.pdf", &build(true, true, false)?);
     write("ocg-ocmd.pdf", &build(true, false, true)?);

@@ -6,7 +6,7 @@ use utoipa::OpenApi as _;
 
 use super::handlers;
 
-/// OpenAPI 3.1 document for the pdf-core REST API.
+/// OpenAPI 3.1 document for the Recto REST API.
 ///
 /// Generated at request time from utoipa annotations on each handler.
 /// Served at `GET /api/v1/openapi.json`.
@@ -14,7 +14,7 @@ use super::handlers;
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
-        title = "pdf-core REST API",
+        title = "Recto REST API",
         version = "0.1.0",
         description = "Server-side PDF processing: render, extract, edit, sign"
     ),
@@ -47,7 +47,7 @@ use super::handlers;
 )]
 pub struct ApiDoc;
 
-/// Return the OpenAPI 3.1 JSON spec for the pdf-core REST API.
+/// Return the OpenAPI 3.1 JSON spec for the Recto REST API.
 ///
 /// Rendered at build time from utoipa proc-macro annotations. Does not require
 /// a license key so clients can discover the API surface without authentication.
@@ -57,7 +57,7 @@ pub fn openapi_json() -> String {
     ApiDoc::openapi().to_json().unwrap_or_default()
 }
 
-/// Build the axum [`Router`](axum::Router) for the pdf-core REST API.
+/// Build the axum [`Router`](axum::Router) for the Recto REST API.
 ///
 /// Applies license auth middleware, a 100 MB request-body limit, and
 /// permissive CORS headers so browser clients can call the server directly.

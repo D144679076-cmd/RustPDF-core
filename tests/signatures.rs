@@ -5,7 +5,7 @@
 
 #[cfg(feature = "signatures")]
 mod tests {
-    use pdf_core::signatures::{sign_document, verify_signatures, SignatureOptions};
+    use rectopdf::signatures::{sign_document, verify_signatures, SignatureOptions};
     use std::fs;
     use std::path::PathBuf;
     use x509_cert::der::Decode;
@@ -31,19 +31,19 @@ mod tests {
             ltv_ocsps: Vec::new(),
             tsa_url: None,
             transport: None,
-            pades_level: pdf_core::signatures::PadesLevel::Bb,
+            pades_level: rectopdf::signatures::PadesLevel::Bb,
         }
     }
 
     /// Activate a test Enterprise license so `require()` passes.
     fn activate_test_license() {
-        let key = pdf_core::license::test_key::encode_license_key(
-            pdf_core::license::Tier::Enterprise,
+        let key = rectopdf::license::test_key::encode_license_key(
+            rectopdf::license::Tier::Enterprise,
             0,
             "Test Suite",
         );
-        pdf_core::license::activate(
-            pdf_core::license::validate_license_key(&key).expect("valid test key"),
+        rectopdf::license::activate(
+            rectopdf::license::validate_license_key(&key).expect("valid test key"),
         )
         .ok(); // ignore if already activated from another test
     }
@@ -51,13 +51,13 @@ mod tests {
     #[test]
     fn sign_and_verify_round_trip() {
         // Activate a test Enterprise license so require() passes.
-        let key = pdf_core::license::test_key::encode_license_key(
-            pdf_core::license::Tier::Enterprise,
+        let key = rectopdf::license::test_key::encode_license_key(
+            rectopdf::license::Tier::Enterprise,
             0,
             "Test Suite",
         );
-        pdf_core::license::activate(
-            pdf_core::license::validate_license_key(&key).expect("valid test key"),
+        rectopdf::license::activate(
+            rectopdf::license::validate_license_key(&key).expect("valid test key"),
         )
         .ok(); // ignore if already activated from another test
 
@@ -91,13 +91,13 @@ mod tests {
 
     #[test]
     fn tampered_pdf_fails_verification() {
-        let key = pdf_core::license::test_key::encode_license_key(
-            pdf_core::license::Tier::Enterprise,
+        let key = rectopdf::license::test_key::encode_license_key(
+            rectopdf::license::Tier::Enterprise,
             0,
             "Test Suite",
         );
-        pdf_core::license::activate(
-            pdf_core::license::validate_license_key(&key).expect("valid test key"),
+        rectopdf::license::activate(
+            rectopdf::license::validate_license_key(&key).expect("valid test key"),
         )
         .ok();
 
@@ -137,7 +137,7 @@ mod tests {
             chain_certs: Vec::new(),
             tsa_url: None,
             transport: None,
-            pades_level: pdf_core::signatures::PadesLevel::Bb,
+            pades_level: rectopdf::signatures::PadesLevel::Bb,
         }
     }
 
@@ -176,13 +176,13 @@ mod tests {
         // No revocation material supplied → Unknown, never a positive claim.
         assert_eq!(
             v.revocation,
-            pdf_core::signatures::RevocationStatus::Unknown
+            rectopdf::signatures::RevocationStatus::Unknown
         );
 
         // DSS structure parsed back: pools contain the signer cert, VRI key
         // matches SHA-1 of the CMS /Contents.
         use sha1::{Digest, Sha1};
-        let doc = pdf_core::parser::objects::PdfDocument::parse(signed.clone())
+        let doc = rectopdf::parser::objects::PdfDocument::parse(signed.clone())
             .expect("parse signed doc");
         let cat = doc
             .resolve(doc.trailer.get("Root").expect("Root"))
@@ -190,7 +190,7 @@ mod tests {
             .as_dict()
             .expect("catalog dict")
             .clone();
-        let dss = pdf_core::signatures::parse_dss(&doc, &cat)
+        let dss = rectopdf::signatures::parse_dss(&doc, &cat)
             .expect("DSS parse")
             .expect("DSS present after LTV sign");
         assert_eq!(dss.certs.len(), 1, "signer cert pooled");
@@ -213,8 +213,8 @@ mod tests {
     }
 
     /// Extract the raw `/Contents` string bytes of the first /Sig /V dict.
-    fn find_sig_contents(doc: &pdf_core::parser::objects::PdfDocument) -> Vec<u8> {
-        use pdf_core::parser::objects::PdfObject;
+    fn find_sig_contents(doc: &rectopdf::parser::objects::PdfDocument) -> Vec<u8> {
+        use rectopdf::parser::objects::PdfObject;
         let cat = doc
             .resolve(doc.trailer.get("Root").expect("Root"))
             .expect("catalog");
@@ -460,27 +460,27 @@ mod tests {
         let signer_serial = cert.tbs_certificate.serial_number.as_bytes().to_vec();
 
         let crl = build_crl(&issuer_der, Some(&signer_serial));
-        let status = pdf_core::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
+        let status = rectopdf::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
             .expect("CRL check")
             .expect("status");
         assert_eq!(
             status,
-            pdf_core::signatures::RevocationStatus::Revoked,
+            rectopdf::signatures::RevocationStatus::Revoked,
             "signer serial listed → revoked"
         );
 
         // Empty CRL from the same issuer → Good (verified, not listed).
         let crl = build_crl(&issuer_der, None);
-        let status = pdf_core::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
+        let status = rectopdf::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
             .expect("CRL check")
             .expect("status");
-        assert_eq!(status, pdf_core::signatures::RevocationStatus::Good);
+        assert_eq!(status, rectopdf::signatures::RevocationStatus::Good);
 
         // CRL from an unrelated issuer → no evidence (None → Unknown upstream).
         let unrelated = name_der("Some Other CA");
         assert_ne!(unrelated, issuer_der, "names must differ");
         let crl = build_crl(&unrelated, None);
-        let status = pdf_core::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
+        let status = rectopdf::signatures::revocation::check_crl_for(&cert, &crl, &pool, None)
             .expect("CRL check");
         assert!(
             status.is_none(),
@@ -514,7 +514,7 @@ mod tests {
         good: bool,
         nonce: Option<u64>,
     ) -> Vec<u8> {
-        use pdf_core::signatures::revocation::sha1_certid_hashes;
+        use rectopdf::signatures::revocation::sha1_certid_hashes;
         let cert = x509_cert::certificate::Certificate::from_der(cert_der).expect("cert");
         let issuer_cert =
             x509_cert::certificate::Certificate::from_der(issuer_cert_der).expect("issuer cert");
@@ -607,21 +607,21 @@ mod tests {
         let pool: Vec<&[u8]> = vec![&cert_der];
         let cert = x509_cert::certificate::Certificate::from_der(&cert_der).expect("cert");
         let (sha1_name, sha1_key) =
-            pdf_core::signatures::revocation::sha1_certid_hashes(&cert, &cert).expect("hashes");
+            rectopdf::signatures::revocation::sha1_certid_hashes(&cert, &cert).expect("hashes");
 
         let basic =
-            pdf_core::signatures::revocation::extract_basic_response(&build_ocsp(&cert_der, true))
+            rectopdf::signatures::revocation::extract_basic_response(&build_ocsp(&cert_der, true))
                 .expect("extract")
                 .expect("basic response");
         assert!(
-            pdf_core::signatures::revocation::verify_ocsp_signature(&basic, &pool).expect("verify"),
+            rectopdf::signatures::revocation::verify_ocsp_signature(&basic, &pool).expect("verify"),
             "OCSP signature must verify with the embedded responder cert"
         );
         let responses =
-            pdf_core::signatures::revocation::parse_ocsp_response(&basic).expect("parse singles");
+            rectopdf::signatures::revocation::parse_ocsp_response(&basic).expect("parse singles");
         assert_eq!(responses.len(), 1);
         assert_eq!(
-            pdf_core::signatures::revocation::check_ocsp_for(
+            rectopdf::signatures::revocation::check_ocsp_for(
                 &responses,
                 cert.tbs_certificate.serial_number.as_bytes(),
                 &sha1_name,
@@ -629,17 +629,17 @@ mod tests {
                 &[0u8; 32],
                 &[0u8; 32]
             ),
-            pdf_core::signatures::RevocationStatus::Good
+            rectopdf::signatures::RevocationStatus::Good
         );
 
         let basic =
-            pdf_core::signatures::revocation::extract_basic_response(&build_ocsp(&cert_der, false))
+            rectopdf::signatures::revocation::extract_basic_response(&build_ocsp(&cert_der, false))
                 .expect("extract")
                 .expect("basic response");
         let responses =
-            pdf_core::signatures::revocation::parse_ocsp_response(&basic).expect("parse");
+            rectopdf::signatures::revocation::parse_ocsp_response(&basic).expect("parse");
         assert_eq!(
-            pdf_core::signatures::revocation::check_ocsp_for(
+            rectopdf::signatures::revocation::check_ocsp_for(
                 &responses,
                 cert.tbs_certificate.serial_number.as_bytes(),
                 &sha1_name,
@@ -647,7 +647,7 @@ mod tests {
                 &[0u8; 32],
                 &[0u8; 32]
             ),
-            pdf_core::signatures::RevocationStatus::Revoked
+            rectopdf::signatures::RevocationStatus::Revoked
         );
     }
 
@@ -665,10 +665,10 @@ mod tests {
             .position(|w| w == b"20261112100000Z")
             .expect("producedAt string present");
         ocsp[pos] ^= 0x01;
-        let basic = pdf_core::signatures::revocation::extract_basic_response(&ocsp)
+        let basic = rectopdf::signatures::revocation::extract_basic_response(&ocsp)
             .expect("extract")
             .expect("basic response");
-        let verified = pdf_core::signatures::revocation::verify_ocsp_signature(&basic, &pool)
+        let verified = rectopdf::signatures::revocation::verify_ocsp_signature(&basic, &pool)
             .expect("verify runs");
         assert!(!verified, "tampered OCSP must not verify");
     }
@@ -820,8 +820,8 @@ mod tests {
         der_seq(&c)
     }
 
-    impl pdf_core::signatures::HttpTransport for MockTsa {
-        fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+    impl rectopdf::signatures::HttpTransport for MockTsa {
+        fn post(&self, _url: &str, _ct: &str, body: &[u8]) -> Result<Vec<u8>, rectopdf::PdfError> {
             let (digest, n) = parse_timestamp_request(body);
             let digest = self.digest_override.clone().unwrap_or(digest);
             Ok(build_timestamp_response(&digest, n))
@@ -976,8 +976,8 @@ mod tests {
         }
     }
 
-    impl pdf_core::signatures::HttpTransport for MockAia {
-        fn post(&self, _url: &str, ct: &str, body: &[u8]) -> Result<Vec<u8>, pdf_core::PdfError> {
+    impl rectopdf::signatures::HttpTransport for MockAia {
+        fn post(&self, _url: &str, ct: &str, body: &[u8]) -> Result<Vec<u8>, rectopdf::PdfError> {
             // TSA path (B-LTA archive timestamps share the transport).
             if ct.contains("timestamp") {
                 let (digest, n) = parse_timestamp_request(body);
@@ -1005,7 +1005,7 @@ mod tests {
             ))
         }
 
-        fn get(&self, _url: &str) -> Result<Vec<u8>, pdf_core::PdfError> {
+        fn get(&self, _url: &str) -> Result<Vec<u8>, rectopdf::PdfError> {
             use rsa::pkcs8::DecodePrivateKey;
             let root = x509_cert::certificate::Certificate::from_der(&fixture("chain_root.der"))
                 .expect("root");
@@ -1041,7 +1041,7 @@ mod tests {
     fn fetch_ocsp_good_and_revoked_round_trip() {
         let (leaf, root) = aia_leaf_and_root();
         let mock = MockAia::good();
-        let f = pdf_core::signatures::fetch_ocsp(
+        let f = rectopdf::signatures::fetch_ocsp(
             &leaf,
             &root,
             "http://ocsp.example.test/ocsp",
@@ -1050,14 +1050,14 @@ mod tests {
             &[],
         )
         .expect("OCSP fetch must succeed");
-        assert_eq!(f.status, pdf_core::signatures::RevocationStatus::Good);
+        assert_eq!(f.status, rectopdf::signatures::RevocationStatus::Good);
         assert!(!f.response_der.is_empty(), "envelope DER is cacheable");
 
         let mock = MockAia {
             ocsp_good: false,
             ..MockAia::good()
         };
-        let f = pdf_core::signatures::fetch_ocsp(
+        let f = rectopdf::signatures::fetch_ocsp(
             &leaf,
             &root,
             "http://ocsp.example.test/ocsp",
@@ -1066,7 +1066,7 @@ mod tests {
             &[],
         )
         .expect("revoked fetch must succeed");
-        assert_eq!(f.status, pdf_core::signatures::RevocationStatus::Revoked);
+        assert_eq!(f.status, rectopdf::signatures::RevocationStatus::Revoked);
     }
 
     #[test]
@@ -1077,7 +1077,7 @@ mod tests {
             respond_for: Some(fixture("test_cert.der")),
             ..MockAia::good()
         };
-        let err = pdf_core::signatures::fetch_ocsp(
+        let err = rectopdf::signatures::fetch_ocsp(
             &leaf,
             &root,
             "http://ocsp.example.test/ocsp",
@@ -1099,7 +1099,7 @@ mod tests {
             echo_nonce: false,
             ..MockAia::good()
         };
-        let err = pdf_core::signatures::fetch_ocsp(
+        let err = rectopdf::signatures::fetch_ocsp(
             &leaf,
             &root,
             "http://ocsp.example.test/ocsp",
@@ -1118,7 +1118,7 @@ mod tests {
             wrong_nonce: true,
             ..MockAia::good()
         };
-        let err = pdf_core::signatures::fetch_ocsp(
+        let err = rectopdf::signatures::fetch_ocsp(
             &leaf,
             &root,
             "http://ocsp.example.test/ocsp",
@@ -1134,7 +1134,7 @@ mod tests {
     fn fetch_crl_good_and_revoked_round_trip() {
         let (leaf, root) = aia_leaf_and_root();
         let mock = MockAia::good();
-        let (der, status) = pdf_core::signatures::fetch_crl(
+        let (der, status) = rectopdf::signatures::fetch_crl(
             &leaf,
             &root,
             "http://crl.example.test/aia_leaf.crl",
@@ -1143,13 +1143,13 @@ mod tests {
         )
         .expect("CRL fetch must succeed");
         assert!(!der.is_empty());
-        assert_eq!(status, pdf_core::signatures::RevocationStatus::Good);
+        assert_eq!(status, rectopdf::signatures::RevocationStatus::Good);
 
         let mock = MockAia {
             crl_revoked: true,
             ..MockAia::good()
         };
-        let (_, status) = pdf_core::signatures::fetch_crl(
+        let (_, status) = rectopdf::signatures::fetch_crl(
             &leaf,
             &root,
             "http://crl.example.test/aia_leaf.crl",
@@ -1157,7 +1157,7 @@ mod tests {
             None,
         )
         .expect("revoked CRL fetch must succeed");
-        assert_eq!(status, pdf_core::signatures::RevocationStatus::Revoked);
+        assert_eq!(status, rectopdf::signatures::RevocationStatus::Revoked);
     }
 
     #[test]
@@ -1177,15 +1177,15 @@ mod tests {
         let offline = verify_signatures(&signed).expect("offline verify");
         assert_eq!(
             offline[0].revocation,
-            pdf_core::signatures::RevocationStatus::Unknown
+            rectopdf::signatures::RevocationStatus::Unknown
         );
         let mock = MockAia::good();
-        let results = pdf_core::signatures::verify_signatures_with_transport(&signed, &mock)
+        let results = rectopdf::signatures::verify_signatures_with_transport(&signed, &mock)
             .expect("transport verify");
         assert!(results[0].signature_valid, "{:?}", results[0].error);
         assert_eq!(
             results[0].revocation,
-            pdf_core::signatures::RevocationStatus::Good,
+            rectopdf::signatures::RevocationStatus::Good,
             "fetched OCSP must resolve revocation"
         );
     }
@@ -1206,11 +1206,11 @@ mod tests {
             crl_revoked: true,
             ..MockAia::good()
         };
-        let results = pdf_core::signatures::verify_signatures_with_transport(&signed, &mock)
+        let results = rectopdf::signatures::verify_signatures_with_transport(&signed, &mock)
             .expect("transport verify");
         assert_eq!(
             results[0].revocation,
-            pdf_core::signatures::RevocationStatus::Revoked,
+            rectopdf::signatures::RevocationStatus::Revoked,
             "revoked CRL must be a hard verdict"
         );
     }
@@ -1228,7 +1228,7 @@ mod tests {
         let signed = sign_document(&pdf, &private_key_der, &cert_der, &opts)
             .expect("LTV sign with transport");
 
-        let doc = pdf_core::parser::objects::PdfDocument::parse(signed.clone())
+        let doc = rectopdf::parser::objects::PdfDocument::parse(signed.clone())
             .expect("parse signed doc");
         let cat = doc
             .resolve(doc.trailer.get("Root").expect("Root"))
@@ -1236,7 +1236,7 @@ mod tests {
             .as_dict()
             .expect("catalog dict")
             .clone();
-        let dss = pdf_core::signatures::parse_dss(&doc, &cat)
+        let dss = rectopdf::signatures::parse_dss(&doc, &cat)
             .expect("DSS parse")
             .expect("DSS present");
         assert_eq!(dss.ocsps.len(), 1, "fetched OCSP cached in /OCSPs");
@@ -1248,7 +1248,7 @@ mod tests {
         assert!(results[0].signature_valid, "{:?}", results[0].error);
         assert_eq!(
             results[0].revocation,
-            pdf_core::signatures::RevocationStatus::Good,
+            rectopdf::signatures::RevocationStatus::Good,
             "DSS-cached fetched material must verify offline"
         );
     }
@@ -1268,7 +1268,7 @@ mod tests {
         .expect("B-B sign");
         let v = &verify_signatures(&signed).expect("verify")[0];
         assert!(v.signature_valid);
-        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bb);
+        assert_eq!(v.pades_level, rectopdf::signatures::PadesLevel::Bb);
         assert!(!v.doc_timestamp);
     }
 
@@ -1277,7 +1277,7 @@ mod tests {
         activate_test_license();
         let pdf = fixture("minimal.pdf");
         let mut opts = options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Bt;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Bt;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.transport = Some(std::sync::Arc::new(MockTsa {
             digest_override: None,
@@ -1291,7 +1291,7 @@ mod tests {
         .expect("B-T sign");
         let v = &verify_signatures(&signed).expect("verify")[0];
         assert!(v.signature_valid, "{:?}", v.error);
-        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bt);
+        assert_eq!(v.pades_level, rectopdf::signatures::PadesLevel::Bt);
         assert_eq!(v.timestamp_trusted, Some(true));
     }
 
@@ -1300,7 +1300,7 @@ mod tests {
         activate_test_license();
         let pdf = fixture("minimal.pdf");
         let mut opts = options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Bt;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Bt;
         let err = sign_document(
             &pdf,
             &fixture("test_key.der"),
@@ -1316,7 +1316,7 @@ mod tests {
         activate_test_license();
         let pdf = fixture("minimal.pdf");
         let mut opts = options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Blt;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.transport = Some(std::sync::Arc::new(MockTsa {
             digest_override: None,
@@ -1336,7 +1336,7 @@ mod tests {
         activate_test_license();
         let pdf = fixture("minimal.pdf");
         let mut opts = ltv_options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Blt;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.chain_certs = vec![fixture("chain_root.der")];
         opts.transport = Some(std::sync::Arc::new(MockAia::good()));
@@ -1352,10 +1352,10 @@ mod tests {
         assert_eq!(v.timestamp_trusted, Some(true));
         assert_eq!(
             v.revocation,
-            pdf_core::signatures::RevocationStatus::Good,
+            rectopdf::signatures::RevocationStatus::Good,
             "fetched OCSP/CRL cached in the DSS"
         );
-        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Blt);
+        assert_eq!(v.pades_level, rectopdf::signatures::PadesLevel::Blt);
         assert!(!v.doc_timestamp);
     }
 
@@ -1364,7 +1364,7 @@ mod tests {
         activate_test_license();
         let pdf = fixture("minimal.pdf");
         let mut opts = ltv_options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Blta;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Blta;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.chain_certs = vec![fixture("chain_root.der")];
         opts.transport = Some(std::sync::Arc::new(MockAia::good()));
@@ -1382,7 +1382,7 @@ mod tests {
         assert!(sig.signature_valid, "{:?}", sig.error);
         assert_eq!(
             sig.pades_level,
-            pdf_core::signatures::PadesLevel::Blta,
+            rectopdf::signatures::PadesLevel::Blta,
             "B-LT signature upgraded by the archive timestamp"
         );
         assert!(ts.doc_timestamp, "second entry is the archive DocTimeStamp");
@@ -1412,11 +1412,11 @@ mod tests {
             digest_override: None,
         };
         let archived =
-            pdf_core::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
+            rectopdf::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
                 .expect("archive timestamp appended");
         // Field name auto-picked; a second call must not collide.
         let archived2 =
-            pdf_core::signatures::add_archive_timestamp(&archived, "http://tsa.test", &transport)
+            rectopdf::signatures::add_archive_timestamp(&archived, "http://tsa.test", &transport)
                 .expect("second archive timestamp appended");
 
         let results = verify_signatures(&archived2).expect("verify");
@@ -1425,7 +1425,7 @@ mod tests {
         assert!(results[2].signature_valid, "{:?}", results[2].error);
         assert_eq!(
             results[0].pades_level,
-            pdf_core::signatures::PadesLevel::Bb,
+            rectopdf::signatures::PadesLevel::Bb,
             "archive timestamps do not upgrade below B-LT"
         );
     }
@@ -1445,7 +1445,7 @@ mod tests {
             digest_override: None,
         };
         let archived =
-            pdf_core::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
+            rectopdf::signatures::add_archive_timestamp(&signed, "http://tsa.test", &transport)
                 .expect("append");
 
         // Tamper a byte covered by the DocTimeStamp's ByteRange: the token
@@ -1473,18 +1473,18 @@ mod tests {
         // B-T whose timestamp does not verify reports B-B. The doc-timestamp
         // upgrade path is covered separately (refuses < B-LT).
         assert_eq!(
-            pdf_core::signatures::detect_level(true, false),
-            pdf_core::signatures::PadesLevel::Bt
+            rectopdf::signatures::detect_level(true, false),
+            rectopdf::signatures::PadesLevel::Bt
         );
         assert_eq!(
-            pdf_core::signatures::detect_level(false, true),
-            pdf_core::signatures::PadesLevel::Bb
+            rectopdf::signatures::detect_level(false, true),
+            rectopdf::signatures::PadesLevel::Bb
         );
         assert_eq!(
-            pdf_core::signatures::upgrade_with_archive_timestamp(
-                pdf_core::signatures::PadesLevel::Bt
+            rectopdf::signatures::upgrade_with_archive_timestamp(
+                rectopdf::signatures::PadesLevel::Bt
             ),
-            pdf_core::signatures::PadesLevel::Bt,
+            rectopdf::signatures::PadesLevel::Bt,
             "archive timestamp over B-T never claims B-LTA"
         );
     }
@@ -1497,7 +1497,7 @@ mod tests {
         let pdf = fixture("minimal.pdf");
 
         // Offline B-B straight from the options JSON.
-        let opts = pdf_core::signatures::options_json::parse_sign_options_json(
+        let opts = rectopdf::signatures::options_json::parse_sign_options_json(
             r#"{"field_name":"JsonSig","rect":[10,10,200,50],"reason":"via json"}"#,
         )
         .expect("parse");
@@ -1512,11 +1512,11 @@ mod tests {
         .expect("sign from JSON options");
         let v = &verify_signatures(&signed).expect("verify")[0];
         assert!(v.signature_valid, "{:?}", v.error);
-        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bb);
+        assert_eq!(v.pades_level, rectopdf::signatures::PadesLevel::Bb);
 
         // B-T from JSON — the transport is injected after parsing (the JSON
         // layer never carries it; the wasm host attaches the JS callback).
-        let mut opts = pdf_core::signatures::options_json::parse_sign_options_json(
+        let mut opts = rectopdf::signatures::options_json::parse_sign_options_json(
             r#"{"rect":[10,10,200,50],"tsa_url":"http://tsa.test","pades_level":"B-T"}"#,
         )
         .expect("parse");
@@ -1532,7 +1532,7 @@ mod tests {
         .expect("B-T sign from JSON options");
         let v = &verify_signatures(&signed).expect("verify")[0];
         assert!(v.signature_valid, "{:?}", v.error);
-        assert_eq!(v.pades_level, pdf_core::signatures::PadesLevel::Bt);
+        assert_eq!(v.pades_level, rectopdf::signatures::PadesLevel::Bt);
         assert_eq!(v.timestamp_trusted, Some(true));
     }
 
@@ -1551,7 +1551,7 @@ mod tests {
         let pdf = fixture("minimal.pdf");
 
         let mut opts = ltv_options();
-        opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
+        opts.pades_level = rectopdf::signatures::PadesLevel::Blt;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.chain_certs = vec![fixture("chain_inter.der"), fixture("chain_root.der")];
         let inter_key = rsa::PrivateKey::from_pkcs8_der(&fixture("chain_inter_key.der"))
@@ -1575,25 +1575,25 @@ mod tests {
         )
         .expect("B-LT sign with an intermediate-issued cert");
 
-        let store = pdf_core::signatures::TrustStore::from_cert_ders(&[&fixture("chain_root.der")]);
-        let results = pdf_core::signatures::verify_signatures_with_store(&signed, &store, None)
+        let store = rectopdf::signatures::TrustStore::from_cert_ders(&[&fixture("chain_root.der")]);
+        let results = rectopdf::signatures::verify_signatures_with_store(&signed, &store, None)
             .expect("verify");
         let v = &results[0];
         assert!(v.signature_valid, "{:?}", v.error);
         assert_eq!(
             v.pades_level,
-            pdf_core::signatures::PadesLevel::Blt,
+            rectopdf::signatures::PadesLevel::Blt,
             "trusted timestamp + embedded revocation material → B-LT"
         );
         let chain = v.chain.as_ref().expect("chain outcome");
         assert_eq!(
             chain.trust,
-            pdf_core::signatures::TrustLevel::Trusted,
+            rectopdf::signatures::TrustLevel::Trusted,
             "root bundled as an explicit trust anchor"
         );
         assert_eq!(
             v.revocation,
-            pdf_core::signatures::RevocationStatus::Good,
+            rectopdf::signatures::RevocationStatus::Good,
             "issuer-signed OCSP cached in the DSS"
         );
         assert_eq!(v.timestamp_trusted, Some(true), "real RFC 3161 token");

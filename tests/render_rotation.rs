@@ -3,8 +3,8 @@
 //! the unrotated lower-left corner, blue at the upper-right).
 #![cfg(feature = "render")]
 
-use pdf_core::render::render_page_rgba;
-use pdf_core::PdfDocument;
+use rectopdf::render::render_page_rgba;
+use rectopdf::PdfDocument;
 
 /// Bounding box (x1, y1, x2, y2) of pixels matching `pred`, if any.
 fn bbox(w: u32, data: &[u8], pred: impl Fn(&[u8]) -> bool) -> Option<(u32, u32, u32, u32)> {

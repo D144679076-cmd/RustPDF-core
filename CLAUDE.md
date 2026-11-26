@@ -1,9 +1,9 @@
-# pdf-core — Claude Instructions
+# Recto — Claude Instructions
 
 ## Project
 
 Rust rebuild of ONLYOFFICE PdfFile C++ module. Targets native + WASM (`wasm32-unknown-unknown`).
-Crate: `pdf-core` (cdylib + rlib). Deps: nom, thiserror, flate2, weezl, log.
+Crate: `rectopdf` (cdylib + rlib). Deps: nom, thiserror, flate2, weezl, log.
 
 ## Workflow Rules
 

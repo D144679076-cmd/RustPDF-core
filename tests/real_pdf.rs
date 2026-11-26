@@ -1,6 +1,6 @@
 //! Integration tests against real PDF fixture files.
 
-use pdf_core::{PdfDocument, PdfError, PdfObject};
+use rectopdf::{PdfDocument, PdfError, PdfObject};
 use std::path::PathBuf;
 
 fn fixtures_dir() -> PathBuf {
@@ -187,7 +187,7 @@ fn with_stream_pdf_has_font_resource() {
 #[cfg(feature = "render")]
 mod render_tests {
     use super::*;
-    use pdf_core::render::render_page_rgba;
+    use rectopdf::render::render_page_rgba;
 
     #[test]
     fn render_minimal_page_returns_rgba_bytes() {
@@ -314,7 +314,7 @@ fn aes256_encrypted_pdf_build_edit_session_succeeds() {
     // bytes, producing a flate error that silently broke text edit mode.
     let data = include_bytes!("fixtures/encrypted_aes256.pdf").to_vec();
     let doc = PdfDocument::parse_with_password(data, b"test").unwrap();
-    let result = pdf_core::editor::build_edit_session(&doc, 0);
+    let result = rectopdf::editor::build_edit_session(&doc, 0);
     assert!(
         result.is_ok(),
         "build_edit_session failed on encrypted PDF: {:?}",

@@ -53,16 +53,16 @@ fn link_wasi_libc() {
 ///
 /// The release public key is committed in `src/license/release_pubkey.rs` (all
 /// zero until the maintainer generates the pair). When
-/// `PDF_CORE_REQUIRE_RELEASE_KEY=1` is set, or the crate is being built inside
+/// `RECTOPDF_REQUIRE_RELEASE_KEY=1` is set, or the crate is being built inside
 /// `target/package/` (i.e. by `cargo publish`/`cargo package`), the build fails if
 /// that key is still the placeholder or if the test-key feature is enabled.
 fn check_release_key() {
-    println!("cargo:rerun-if-env-changed=PDF_CORE_REQUIRE_RELEASE_KEY");
+    println!("cargo:rerun-if-env-changed=RECTOPDF_REQUIRE_RELEASE_KEY");
     println!("cargo:rerun-if-changed=src/license/release_pubkey.rs");
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let packaging = dir.replace('\\', "/").contains("target/package/");
     let required = packaging
-        || std::env::var("PDF_CORE_REQUIRE_RELEASE_KEY")
+        || std::env::var("RECTOPDF_REQUIRE_RELEASE_KEY")
             .map(|v| v == "1")
             .unwrap_or(false);
     if !required {

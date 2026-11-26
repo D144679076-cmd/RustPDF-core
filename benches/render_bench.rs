@@ -1,11 +1,11 @@
-/// Criterion benchmarks for the pdf-core rendering pipeline.
+/// Criterion benchmarks for the Recto rendering pipeline.
 ///
 /// Run with:
 ///   cargo bench --features render --bench render_bench
 use std::path::PathBuf;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use pdf_core::{
+use rectopdf::{
     document::{catalog::Catalog, page::Page},
     parser::objects::PdfDocument,
     render::tile::TileCache,
@@ -141,7 +141,7 @@ fn bench_decode_contents(c: &mut Criterion) {
 // ---------------------------------------------------------------------------
 
 fn bench_tile_cache_lru(c: &mut Criterion) {
-    use pdf_core::render::{tile::TileKey, PixmapBuffer};
+    use rectopdf::render::{tile::TileKey, PixmapBuffer};
 
     fn make_key(i: u32) -> TileKey {
         TileKey::new(

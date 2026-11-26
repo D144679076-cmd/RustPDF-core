@@ -14,7 +14,7 @@
 
 #[cfg(feature = "writer")]
 mod pdf2_fixtures {
-    use pdf_core::parser::objects::PdfDocument;
+    use rectopdf::parser::objects::PdfDocument;
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
@@ -24,7 +24,7 @@ mod pdf2_fixtures {
     #[test]
     fn pdf2_minimal_parses_with_v2_0() {
         let doc = PdfDocument::parse(fixture("pdf2-minimal.pdf")).expect("parse");
-        assert_eq!(doc.version(), pdf_core::parser::version::PdfVersion::V2_0);
+        assert_eq!(doc.version(), rectopdf::parser::version::PdfVersion::V2_0);
     }
 
     #[test]
@@ -32,12 +32,12 @@ mod pdf2_fixtures {
         let bytes = fixture("pdf2-associated-files.pdf");
         assert!(bytes.starts_with(b"%PDF-2.0"));
         let doc = PdfDocument::parse(bytes).expect("parse");
-        let catalog = pdf_core::document::catalog::Catalog::from_document(&doc).expect("catalog");
+        let catalog = rectopdf::document::catalog::Catalog::from_document(&doc).expect("catalog");
         let specs = catalog.associated_files(&doc).expect("af parse");
         assert_eq!(specs.len(), 1);
         assert_eq!(
             specs[0].relationship,
-            pdf_core::document::associated_files::AfRelationship::Supplement
+            rectopdf::document::associated_files::AfRelationship::Supplement
         );
         // /UF is required in 2.0 — the writer always emits it.
         assert_eq!(specs[0].name_uf.as_deref(), Some("dataset.csv"));
@@ -47,10 +47,10 @@ mod pdf2_fixtures {
     #[cfg(feature = "signatures")]
     #[test]
     fn pdf2_signed_ltv_fixture_exposes_dss() {
-        use pdf_core::signatures::{parse_dss, DssPayload};
+        use rectopdf::signatures::{parse_dss, DssPayload};
         let bytes = fixture("pdf2-signed-ltv.pdf");
         let doc = PdfDocument::parse(bytes).expect("parse");
-        assert_eq!(doc.version(), pdf_core::parser::version::PdfVersion::V2_0);
+        assert_eq!(doc.version(), rectopdf::parser::version::PdfVersion::V2_0);
 
         let catalog = doc
             .resolve(&doc.trailer.get("Root").expect("Root in trailer").clone())

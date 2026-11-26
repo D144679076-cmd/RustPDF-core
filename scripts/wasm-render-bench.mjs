@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 // Quick wasm render-time check (G5). Loads a viewer-build .wasm in node and times
 // page renders of the repo fixtures. Compares builds: run once per .wasm.
-//   node scripts/wasm-render-bench.mjs <path/to/pdf_core_viewer_bg.wasm> [runs]
+//   node scripts/wasm-render-bench.mjs <path/to/rectopdf_viewer_bg.wasm> [runs]
 // The JS glue is taken from ../packages/viewer/pkg (identical API across builds).
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const wasmPath = resolve(process.argv[2] ?? '../packages/viewer/pkg/pdf_core_viewer_bg.wasm');
+const wasmPath = resolve(process.argv[2] ?? '../packages/viewer/pkg/rectopdf_viewer_bg.wasm');
 const runs = Number(process.argv[3] ?? 7);
-const glue = await import(pathToFileURL(join(here, '../../packages/viewer/pkg/pdf_core_viewer.js')).href);
+const glue = await import(pathToFileURL(join(here, '../../packages/viewer/pkg/rectopdf_viewer.js')).href);
 const t0 = performance.now();
 glue.initSync({ module: readFileSync(wasmPath) });
 console.log(`wasm instantiate: ${(performance.now() - t0).toFixed(0)} ms`);

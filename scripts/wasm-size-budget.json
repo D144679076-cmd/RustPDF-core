@@ -4,7 +4,7 @@
     "viewer": {
       "files": [
         {
-          "path": "../packages/viewer/pkg/pdf_core_viewer_bg.wasm",
+          "path": "../packages/viewer/pkg/rectopdf_viewer_bg.wasm",
           "budget": {
             "raw": 5125000,
             "gzip": 3650000,
@@ -12,14 +12,14 @@
           }
         },
         {
-          "path": "../packages/viewer/pkg/pdf_core_viewer.js"
+          "path": "../packages/viewer/pkg/rectopdf_viewer.js"
         }
       ]
     },
     "sdk": {
       "files": [
         {
-          "path": "../packages/sdk/pkg/pdf_core_bg.wasm",
+          "path": "../packages/sdk/pkg/rectopdf_bg.wasm",
           "budget": {
             "raw": 8432000,
             "gzip": 4975000,
@@ -27,14 +27,14 @@
           }
         },
         {
-          "path": "../packages/sdk/pkg/pdf_core.js"
+          "path": "../packages/sdk/pkg/rectopdf.js"
         }
       ]
     },
     "sdk-no-js": {
       "files": [
         {
-          "path": "pkg/pdf_core_bg.wasm",
+          "path": "pkg/rectopdf_bg.wasm",
           "budget": {
             "raw": 7599000,
             "gzip": 4627000,
@@ -42,7 +42,7 @@
           }
         },
         {
-          "path": "pkg/pdf_core.js"
+          "path": "pkg/rectopdf.js"
         }
       ]
     }

@@ -4,13 +4,13 @@
 //!
 //! ## Signing
 //! ```ignore
-//! use pdf_core::signatures::{SignatureOptions, sign_document};
+//! use rectopdf::signatures::{SignatureOptions, sign_document};
 //! let signed_pdf = sign_document(&pdf_bytes, &pkcs8_key, &cert_der, &options)?;
 //! ```
 //!
 //! ## Verification
 //! ```ignore
-//! use pdf_core::signatures::verify_signatures;
+//! use rectopdf::signatures::verify_signatures;
 //! for result in verify_signatures(&signed_pdf)? {
 //!     println!("{}: valid={}", result.field_name, result.signature_valid);
 //! }

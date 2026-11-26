@@ -6,12 +6,12 @@
 //! measured once and are committed below; mutool is not needed at test time.
 #![cfg(all(feature = "render", feature = "writer"))]
 
-use pdf_core::document::catalog::Catalog;
-use pdf_core::document::page::Page;
-use pdf_core::editor::build_text_model;
-use pdf_core::render::render_page_rgba;
-use pdf_core::text::TextExtractor;
-use pdf_core::PdfDocument;
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::page::Page;
+use rectopdf::editor::build_text_model;
+use rectopdf::render::render_page_rgba;
+use rectopdf::text::TextExtractor;
+use rectopdf::PdfDocument;
 use std::path::PathBuf;
 
 /// Assemble a one-page PDF (letter size) with the given font dict bodies

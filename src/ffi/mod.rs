@@ -1,6 +1,6 @@
 //! Mobile SDK integration layer (Phase 4).
 //!
-//! Exposes pdf-core to native mobile platforms via two complementary mechanisms:
+//! Exposes Recto to native mobile platforms via two complementary mechanisms:
 //! - [`c_api`] — raw `extern "C"` / `#[no_mangle]` functions (Phase 4a).
 //! - [`uniffi_bridge`] — uniffi-annotated types for generated Swift/Kotlin
 //!   wrappers (Phase 4b/4c). Enabled by the `mobile` feature.

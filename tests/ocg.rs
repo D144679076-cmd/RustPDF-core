@@ -12,10 +12,10 @@
 
 #[cfg(all(feature = "writer", feature = "render"))]
 mod ocg {
-    use pdf_core::document::ocg::{self, annotation_visible, OcgFilter};
-    use pdf_core::document::ocg_write::set_layer_visibility;
-    use pdf_core::editor::document_editor::PdfEditor;
-    use pdf_core::parser::objects::{PdfDict, PdfDocument, PdfObject};
+    use rectopdf::document::ocg::{self, annotation_visible, OcgFilter};
+    use rectopdf::document::ocg_write::set_layer_visibility;
+    use rectopdf::editor::document_editor::PdfEditor;
+    use rectopdf::parser::objects::{PdfDict, PdfDocument, PdfObject};
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
@@ -71,7 +71,7 @@ mod ocg {
     #[test]
     fn render_suppresses_hidden_marked_content() {
         let doc = PdfDocument::parse(fixture("ocg-layers.pdf")).expect("parse");
-        let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc, 0, 1.0).expect("render");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc, 0, 1.0).expect("render");
         let w = w as usize;
         // Media box 300×150; red rect device-x 20..120, device-y 30..130;
         // blue rect device-x 150..250, device-y 30..130.
@@ -114,7 +114,7 @@ mod ocg {
             !ls2.iter().find(|l| l.id == blue_id).unwrap().visible,
             "Blue unaffected"
         );
-        let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc2, 0, 1.0).expect("render");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc2, 0, 1.0).expect("render");
         let w = w as usize;
         assert!(
             is_near_white(pixel_at(&rgba, w, 70, 80)),
@@ -133,7 +133,7 @@ mod ocg {
             "Red stays hidden"
         );
         assert!(ls3.iter().find(|l| l.id == blue_id).unwrap().visible);
-        let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc3, 0, 1.0).expect("render");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc3, 0, 1.0).expect("render");
         let w = w as usize;
         assert!(
             is_blue(pixel_at(&rgba, w, 200, 80)),
@@ -217,7 +217,7 @@ mod ocg {
 
         // Blue ON already: blue rect visible despite Red ON too.
         {
-            let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc, 0, 1.0).expect("render");
+            let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc, 0, 1.0).expect("render");
             let w = w as usize;
             assert!(is_blue(pixel_at(&rgba, w, 200, 80)));
         }
@@ -232,7 +232,7 @@ mod ocg {
         set_layer_visibility(&mut editor, red_id, false).expect("hide red");
         let out = editor.save_append(&bytes).expect("save");
         let doc2 = PdfDocument::parse(out.clone()).expect("parse");
-        let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc2, 0, 1.0).expect("render");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc2, 0, 1.0).expect("render");
         let w = w as usize;
         assert!(
             is_blue(pixel_at(&rgba, w, 200, 80)),
@@ -244,7 +244,7 @@ mod ocg {
         set_layer_visibility(&mut editor2, blue_id, false).expect("hide blue");
         let out2 = editor2.save_append(&out).expect("save");
         let doc3 = PdfDocument::parse(out2).expect("parse");
-        let (w, _h, rgba) = pdf_core::render::render_page_rgba(&doc3, 0, 1.0).expect("render");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc3, 0, 1.0).expect("render");
         let w = w as usize;
         assert!(
             is_near_white(pixel_at(&rgba, w, 200, 80)),

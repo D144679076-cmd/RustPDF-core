@@ -59,13 +59,13 @@ Add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-pdf-core = { git = "https://github.com/D144679076-cmd/RustPDF-core.git", features = ["render"] }
+rectopdf = { git = "https://github.com/D144679076-cmd/RustPDF-core.git", features = ["render"] }
 ```
 
 Parse and render a page:
 
 ```rust
-use pdf_core::{Document, render::PageRenderer};
+use rectopdf::{Document, render::PageRenderer};
 
 let data = std::fs::read("document.pdf")?;
 let doc = Document::from_bytes(&data)?;
@@ -79,7 +79,7 @@ let image = renderer.render_page_rgba(&page, 150.0)?; // 150 DPI
 Extract text:
 
 ```rust
-use pdf_core::{Document, text::TextExtractor};
+use rectopdf::{Document, text::TextExtractor};
 
 let doc = Document::from_bytes(&data)?;
 let spans = TextExtractor::extract_page(&doc, 0)?;
@@ -99,7 +99,7 @@ wasm-pack build --target web --features wasm,render
 Use in JavaScript/TypeScript:
 
 ```typescript
-import init, { WasmDocument } from './pkg/pdf_core.js';
+import init, { WasmDocument } from './pkg/rectopdf.js';
 
 await init();
 
@@ -121,7 +121,7 @@ Enable only what you need — keeps binary size minimal, especially for WASM:
 
 ```toml
 [dependencies]
-pdf-core = { ..., features = ["render", "crypto", "forms"] }
+rectopdf = { ..., features = ["render", "crypto", "forms"] }
 ```
 
 | Flag | Enables | Adds |

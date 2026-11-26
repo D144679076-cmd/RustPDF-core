@@ -1,6 +1,6 @@
 //! Trial watermark applied on save when no Pro/Enterprise license is active.
 //!
-//! Burns a diagonal "UNLICENSED — pdf-core trial" text overlay onto every page
+//! Burns a diagonal "UNLICENSED — Recto trial" text overlay onto every page
 //! using the standard Helvetica font (always available in PDF viewers). The
 //! overlay is appended as an additional content stream so it does not disturb
 //! existing page content.
@@ -11,9 +11,9 @@ use crate::parser::objects::{PdfDict, PdfObject};
 use crate::writer::content_builder::ContentBuilder;
 use crate::writer::streams::make_flate_stream;
 
-const WATERMARK_TEXT: &str = "UNLICENSED - pdf-core trial";
+const WATERMARK_TEXT: &str = "UNLICENSED - Recto trial";
 
-/// Apply a diagonal "UNLICENSED — pdf-core trial" overlay to every page.
+/// Apply a diagonal "UNLICENSED — Recto trial" overlay to every page.
 ///
 /// The watermark is light gray, 45° rotated, centred on each page, using
 /// the standard `/Helv` (Helvetica) font. It is appended to `/Contents` so

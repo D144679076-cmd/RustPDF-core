@@ -19,8 +19,8 @@
 
 #[cfg(all(feature = "crypto", feature = "writer"))]
 mod pdf2_acceptance {
-    use pdf_core::parser::objects::PdfDocument;
-    use pdf_core::parser::version::PdfVersion;
+    use rectopdf::parser::objects::PdfDocument;
+    use rectopdf::parser::version::PdfVersion;
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
@@ -71,8 +71,8 @@ mod pdf2_acceptance {
 
     #[test]
     fn acceptance_2_associated_files_fixture_reports_af_and_uf() {
-        use pdf_core::document::associated_files::AfRelationship;
-        use pdf_core::document::catalog::Catalog;
+        use rectopdf::document::associated_files::AfRelationship;
+        use rectopdf::document::catalog::Catalog;
 
         let doc = PdfDocument::parse(fixture("pdf2-associated-files.pdf")).expect("parse");
         let catalog = Catalog::from_document(&doc).expect("catalog");
@@ -127,7 +127,7 @@ mod pdf2_acceptance {
 
     #[test]
     fn acceptance_4_ltv_fixture_exposes_dss_and_der_bytes() {
-        use pdf_core::signatures::parse_dss;
+        use rectopdf::signatures::parse_dss;
 
         let doc = PdfDocument::parse(fixture("pdf2-signed-ltv.pdf")).expect("parse");
         let catalog = doc
@@ -165,9 +165,9 @@ mod pdf2_acceptance {
 
     #[test]
     fn acceptance_5_writer_emits_parseable_pdf2_with_uf_everywhere() {
-        use pdf_core::document::catalog::Catalog;
-        use pdf_core::writer::{EmitVersion, PdfWriter};
-        use pdf_core::{PdfDict, PdfObject};
+        use rectopdf::document::catalog::Catalog;
+        use rectopdf::writer::{EmitVersion, PdfWriter};
+        use rectopdf::{PdfDict, PdfObject};
 
         let mut writer = PdfWriter::new();
         writer.set_emit_version(EmitVersion::V2_0);
@@ -180,7 +180,7 @@ mod pdf2_acceptance {
         }));
         let spec = writer
             .add_associated_file(
-                pdf_core::document::associated_files::AfRelationship::Data,
+                rectopdf::document::associated_files::AfRelationship::Data,
                 "acc-test.csv",
                 b"x",
             )

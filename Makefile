@@ -38,7 +38,7 @@ wasm-no-render:
 wasm-viewer:
 	$(WASM_PACK) build --target web \
 	  --out-dir ../packages/viewer/pkg \
-	  --out-name pdf_core_viewer \
+	  --out-name rectopdf_viewer \
 	  -- --features wasm-viewer --no-default-features
 	@# wasm-pack writes pkg/.gitignore ("*"), which makes `npm pack` skip the output.
 	@# Git-ignoring is handled by packages/viewer/.gitignore instead.
@@ -48,7 +48,7 @@ wasm-viewer:
 wasm-sdk:
 	$(WASM_PACK) build --target web \
 	  --out-dir ../packages/sdk/pkg \
-	  --out-name pdf_core \
+	  --out-name rectopdf \
 	  -- --features wasm-render$(LIC_FEAT) --no-default-features
 
 # SDK type/build dependency (no JS engine, links on wasm32-unknown-unknown)
@@ -74,4 +74,4 @@ measure-size:
 # G7: assert the built WASM embeds only the license PUBLIC key (and that the crate
 # package ships no private key). Run after `make wasm-sdk-no-js`.
 check-license-artifact:
-	node scripts/check-license-artifact.mjs pkg/pdf_core_bg.wasm $(if $(LICENSE_TEST),--test-build,--release --allow-placeholder) --package-list
+	node scripts/check-license-artifact.mjs pkg/rectopdf_bg.wasm $(if $(LICENSE_TEST),--test-build,--release --allow-placeholder) --package-list

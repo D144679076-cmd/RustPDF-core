@@ -1,4 +1,4 @@
-//! # pdf-core
+//! # Recto
 //!
 //! A Rust-based PDF processing core library targeting WebAssembly.
 //!
@@ -52,7 +52,7 @@ pub mod writer;
 // The scaffolding macro (uniffi 0.25) compares fn pointers, which newer rustc flags;
 // the crate-level `cfg_attr` allow below silences that macro-generated lint.
 #[cfg(all(feature = "mobile", not(target_arch = "wasm32")))]
-uniffi::setup_scaffolding!("pdf_core");
+uniffi::setup_scaffolding!("rectopdf");
 
 // Re-export the most commonly used public types at the crate root.
 #[cfg(feature = "writer")]

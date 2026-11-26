@@ -4,8 +4,8 @@
 /// functions pass the license check. Idempotent — safe to call from every test.
 #[cfg(feature = "crypto")]
 fn ensure_pro_license() {
-    use pdf_core::license::test_key::encode_license_key;
-    use pdf_core::license::{activate, validate_license_key, Tier};
+    use rectopdf::license::test_key::encode_license_key;
+    use rectopdf::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Pro, 0, "integration-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license); // ignore error if already activated
@@ -16,8 +16,8 @@ fn ensure_pro_license() {}
 
 #[cfg(feature = "writer")]
 mod writer_tests {
-    use pdf_core::parser::objects::{PdfDict, PdfDocument, PdfObject};
-    use pdf_core::writer::{write_standard_font, ContentBuilder, PageBuilder, PdfWriter, TjItem};
+    use rectopdf::parser::objects::{PdfDict, PdfDocument, PdfObject};
+    use rectopdf::writer::{write_standard_font, ContentBuilder, PageBuilder, PdfWriter, TjItem};
 
     fn build_minimal() -> Vec<u8> {
         let mut writer = PdfWriter::new();
@@ -93,7 +93,7 @@ mod writer_tests {
 
     #[test]
     fn content_builder_roundtrip_parseable() {
-        use pdf_core::content::operators::parse_content_stream;
+        use rectopdf::content::operators::parse_content_stream;
 
         let mut b = ContentBuilder::new();
         b.save()
@@ -115,12 +115,12 @@ mod writer_tests {
 
 #[cfg(feature = "writer")]
 mod editor_tests {
-    use pdf_core::editor::{
+    use rectopdf::editor::{
         add_annotation, add_blank_page, begin_edit_page, delete_page, flatten_all_annotations,
         flatten_annotations, set_metadata, AnnotationBuilder, AnnotationType, MetadataFields,
         PdfEditor,
     };
-    use pdf_core::parser::objects::{PdfDocument, PdfObject};
+    use rectopdf::parser::objects::{PdfDocument, PdfObject};
     use std::fs;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -268,7 +268,7 @@ mod editor_tests {
                 subject: None,
                 keywords: None,
                 creator: None,
-                producer: Some("pdf-core"),
+                producer: Some("Recto"),
                 mod_date: "D:20260523120000",
             },
         )
@@ -472,21 +472,21 @@ mod editor_tests {
 
 #[cfg(feature = "forms")]
 mod forms_tests {
-    use pdf_core::forms::{build_checkbox, build_text_field, AcroFormBuilder};
-    use pdf_core::parser::objects::PdfObject;
-    use pdf_core::writer::PdfWriter;
+    use rectopdf::forms::{build_checkbox, build_text_field, AcroFormBuilder};
+    use rectopdf::parser::objects::PdfObject;
+    use rectopdf::writer::PdfWriter;
 
     // ── Phase 1: reader / filler integration tests ────────────────────────────
 
     #[test]
     fn form_fields_read_from_fixture_pdf() {
         let data = include_bytes!("fixtures/form.pdf").to_vec();
-        let doc = pdf_core::parser::objects::PdfDocument::parse(data).unwrap();
-        let fields = pdf_core::forms::read_form_fields(&doc).unwrap();
+        let doc = rectopdf::parser::objects::PdfDocument::parse(data).unwrap();
+        let fields = rectopdf::forms::read_form_fields(&doc).unwrap();
         assert!(!fields.is_empty(), "fixture must have at least one field");
         let has_text = fields
             .iter()
-            .any(|f| f.field_type == pdf_core::forms::FieldType::Text);
+            .any(|f| f.field_type == rectopdf::forms::FieldType::Text);
         assert!(has_text, "fixture must contain a text field");
     }
 
@@ -494,20 +494,20 @@ mod forms_tests {
     fn form_set_text_field_round_trips() {
         super::ensure_pro_license();
         let data = include_bytes!("fixtures/form.pdf").to_vec();
-        let mut editor = pdf_core::editor::PdfEditor::open(data).unwrap();
-        let fields = pdf_core::forms::read_form_fields(&editor.doc).unwrap();
+        let mut editor = rectopdf::editor::PdfEditor::open(data).unwrap();
+        let fields = rectopdf::forms::read_form_fields(&editor.doc).unwrap();
         let text_field = fields
             .iter()
-            .find(|f| f.field_type == pdf_core::forms::FieldType::Text)
+            .find(|f| f.field_type == rectopdf::forms::FieldType::Text)
             .unwrap()
             .clone();
-        pdf_core::forms::set_text_field(&mut editor, &text_field, "Hello World").unwrap();
+        rectopdf::forms::set_text_field(&mut editor, &text_field, "Hello World").unwrap();
 
         // Save and re-parse.
         let original = include_bytes!("fixtures/form.pdf").to_vec();
         let saved = editor.save_append(&original).unwrap();
-        let doc2 = pdf_core::parser::objects::PdfDocument::parse(saved).unwrap();
-        let fields2 = pdf_core::forms::read_form_fields(&doc2).unwrap();
+        let doc2 = rectopdf::parser::objects::PdfDocument::parse(saved).unwrap();
+        let fields2 = rectopdf::forms::read_form_fields(&doc2).unwrap();
         let updated = fields2
             .iter()
             .find(|f| f.full_name == text_field.full_name)
@@ -519,20 +519,20 @@ mod forms_tests {
     fn form_set_checkbox_round_trips() {
         super::ensure_pro_license();
         let data = include_bytes!("fixtures/form.pdf").to_vec();
-        let mut editor = pdf_core::editor::PdfEditor::open(data).unwrap();
-        let fields = pdf_core::forms::read_form_fields(&editor.doc).unwrap();
+        let mut editor = rectopdf::editor::PdfEditor::open(data).unwrap();
+        let fields = rectopdf::forms::read_form_fields(&editor.doc).unwrap();
         let cb = fields
             .iter()
-            .find(|f| f.field_type == pdf_core::forms::FieldType::Checkbox)
+            .find(|f| f.field_type == rectopdf::forms::FieldType::Checkbox)
             .unwrap()
             .clone();
         assert!(!cb.checked, "fixture checkbox should start unchecked");
-        pdf_core::forms::set_checkbox(&mut editor, &cb, true).unwrap();
+        rectopdf::forms::set_checkbox(&mut editor, &cb, true).unwrap();
 
         let original = include_bytes!("fixtures/form.pdf").to_vec();
         let saved = editor.save_append(&original).unwrap();
-        let doc2 = pdf_core::parser::objects::PdfDocument::parse(saved).unwrap();
-        let fields2 = pdf_core::forms::read_form_fields(&doc2).unwrap();
+        let doc2 = rectopdf::parser::objects::PdfDocument::parse(saved).unwrap();
+        let fields2 = rectopdf::forms::read_form_fields(&doc2).unwrap();
         let updated = fields2
             .iter()
             .find(|f| f.full_name == cb.full_name)
@@ -550,20 +550,20 @@ mod forms_tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let mut editor = pdf_core::editor::PdfEditor::open(original.clone()).unwrap();
-        pdf_core::editor::add_blank_page(&mut editor, 0, 595.0, 842.0).unwrap();
-        let builder = pdf_core::editor::AnnotationBuilder::new(
-            pdf_core::editor::AnnotationType::Highlight {
+        let mut editor = rectopdf::editor::PdfEditor::open(original.clone()).unwrap();
+        rectopdf::editor::add_blank_page(&mut editor, 0, 595.0, 842.0).unwrap();
+        let builder = rectopdf::editor::AnnotationBuilder::new(
+            rectopdf::editor::AnnotationType::Highlight {
                 color: [1.0, 1.0, 0.0],
                 quad_points: vec![50.0, 700.0, 200.0, 700.0, 50.0, 715.0, 200.0, 715.0],
             },
             [50.0, 700.0, 200.0, 715.0],
         );
-        let annot_id = pdf_core::editor::add_annotation(&mut editor, 0, builder).unwrap();
+        let annot_id = rectopdf::editor::add_annotation(&mut editor, 0, builder).unwrap();
         let result = editor.save_append(&original).unwrap();
-        let doc = pdf_core::parser::objects::PdfDocument::parse(result).unwrap();
+        let doc = rectopdf::parser::objects::PdfDocument::parse(result).unwrap();
         let obj = doc.get_object(annot_id).unwrap();
-        if let pdf_core::parser::objects::PdfObject::Dictionary(d) = obj {
+        if let rectopdf::parser::objects::PdfObject::Dictionary(d) = obj {
             assert!(
                 d.contains_key("AP"),
                 "Highlight annotation must have an /AP appearance stream"

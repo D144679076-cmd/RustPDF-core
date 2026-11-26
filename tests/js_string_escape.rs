@@ -2,7 +2,7 @@
 //! bootstrap; they must round-trip exactly and never break out of the literal.
 #![cfg(feature = "js-actions")]
 
-use pdf_core::js::{JsEngine, JsEvent};
+use rectopdf::js::{JsEngine, JsEvent};
 
 fn nasty_values() -> Vec<String> {
     let mut v = vec![

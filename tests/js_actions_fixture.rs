@@ -3,8 +3,8 @@
 //! `wasm32-unknown-unknown` build (packages/sdk/e2e), which must match.
 #![cfg(feature = "js-actions")]
 
-use pdf_core::js::{dispatch_doc_event, JsEngine, JsEvent};
-use pdf_core::parser::objects::PdfDocument;
+use rectopdf::js::{dispatch_doc_event, JsEngine, JsEvent};
+use rectopdf::parser::objects::PdfDocument;
 
 #[test]
 fn format_action_number_conversions_are_exact() {

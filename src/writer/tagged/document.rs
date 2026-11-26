@@ -438,10 +438,7 @@ impl TaggedDocument {
 
         // Info dictionary.
         let mut info = PdfDict::new();
-        info.insert(
-            "Creator".to_owned(),
-            PdfObject::String(b"pdf-core".to_vec()),
-        );
+        info.insert("Creator".to_owned(), PdfObject::String(b"Recto".to_vec()));
         if let Some(title) = &title {
             info.insert(
                 "Title".to_owned(),
@@ -484,7 +481,7 @@ mod tests {
     fn minimal_doc() -> Result<TaggedDocument> {
         let mut doc = TaggedDocument::new("en-US")?;
         doc.set_title("Tagged Report");
-        doc.set_author("pdf-core");
+        doc.set_author("Recto");
         doc.add_page(595.0, 842.0)?;
         doc.page_mut(0)?.add_font("F1", 0);
         doc.tagged_text(0, "H1", "F1", 18.0, 72.0, 720.0, "Chapter 1")?;

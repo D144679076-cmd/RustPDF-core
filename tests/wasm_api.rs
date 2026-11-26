@@ -9,8 +9,8 @@
 
 #[cfg(feature = "wasm-core")]
 mod wasm_tests {
-    use pdf_core::wasm::document::WasmDocument;
-    use pdf_core::wasm::editor::{WasmEditor, WasmPdfWriter};
+    use rectopdf::wasm::document::WasmDocument;
+    use rectopdf::wasm::editor::{WasmEditor, WasmPdfWriter};
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -106,7 +106,7 @@ mod wasm_tests {
         let bytes = fixture("minimal.pdf");
         let mut editor = WasmEditor::open(&bytes).unwrap();
         let saved = editor.save_bytes().expect("save_bytes should succeed");
-        let doc = pdf_core::PdfDocument::parse(saved).expect("re-parse should succeed");
+        let doc = rectopdf::PdfDocument::parse(saved).expect("re-parse should succeed");
         assert_eq!(doc.page_count().unwrap(), 1);
     }
 
@@ -119,7 +119,7 @@ mod wasm_tests {
             .add_text_annotation(0, 50.0, 700.0, 200.0, 50.0, "Test note")
             .expect("add annotation should succeed");
         let saved = editor.save_bytes().unwrap();
-        let doc = pdf_core::PdfDocument::parse(saved).expect("saved PDF should be valid");
+        let doc = rectopdf::PdfDocument::parse(saved).expect("saved PDF should be valid");
         assert_eq!(doc.page_count().unwrap(), 1);
     }
 
@@ -133,7 +133,7 @@ mod wasm_tests {
             .add_highlight(0, &quad_points, 1.0, 1.0, 0.0)
             .expect("add highlight should succeed");
         let saved = editor.save_bytes().unwrap();
-        pdf_core::PdfDocument::parse(saved).expect("saved PDF should be valid");
+        rectopdf::PdfDocument::parse(saved).expect("saved PDF should be valid");
     }
 
     #[test]
@@ -144,7 +144,7 @@ mod wasm_tests {
             .set_metadata("My Title", "My Author", "", "")
             .expect("set metadata should succeed");
         let saved = editor.save_bytes().unwrap();
-        pdf_core::PdfDocument::parse(saved).expect("saved PDF should be valid");
+        rectopdf::PdfDocument::parse(saved).expect("saved PDF should be valid");
     }
 
     #[test]
@@ -156,7 +156,7 @@ mod wasm_tests {
             .add_blank_page(before, 595.0, 842.0)
             .expect("add blank page should succeed");
         let saved = editor.save_bytes().unwrap();
-        let doc = pdf_core::PdfDocument::parse(saved).unwrap();
+        let doc = rectopdf::PdfDocument::parse(saved).unwrap();
         assert_eq!(doc.page_count().unwrap(), before + 1);
     }
 
@@ -169,7 +169,7 @@ mod wasm_tests {
             .add_link(0, 100.0, 700.0, 150.0, 20.0, "https://example.com")
             .expect("add link should succeed");
         let saved = editor.save_bytes().unwrap();
-        pdf_core::PdfDocument::parse(saved).expect("saved PDF should be valid");
+        rectopdf::PdfDocument::parse(saved).expect("saved PDF should be valid");
     }
 
     // -----------------------------------------------------------------------
@@ -180,7 +180,7 @@ mod wasm_tests {
     fn wasm_pdf_writer_new_and_build() {
         let mut writer = WasmPdfWriter::new().expect("new writer should succeed");
         let bytes = writer.build_bytes().expect("build_bytes should succeed");
-        pdf_core::PdfDocument::parse(bytes).expect("built PDF should be valid");
+        rectopdf::PdfDocument::parse(bytes).expect("built PDF should be valid");
     }
 
     #[test]
@@ -190,7 +190,7 @@ mod wasm_tests {
             .add_page(595.0, 842.0)
             .expect("add page should succeed");
         let bytes = writer.build_bytes().unwrap();
-        let doc = pdf_core::PdfDocument::parse(bytes).expect("built PDF should be valid");
+        let doc = rectopdf::PdfDocument::parse(bytes).expect("built PDF should be valid");
         // Template page was removed, one A4 page added → expect 1 page.
         assert_eq!(doc.page_count().unwrap(), 1);
     }
@@ -201,7 +201,7 @@ mod wasm_tests {
         writer.add_page(595.0, 842.0).unwrap(); // A4
         writer.add_page(612.0, 792.0).unwrap(); // Letter
         let bytes = writer.build_bytes().unwrap();
-        let doc = pdf_core::PdfDocument::parse(bytes).unwrap();
+        let doc = rectopdf::PdfDocument::parse(bytes).unwrap();
         assert_eq!(doc.page_count().unwrap(), 2);
     }
 
@@ -212,8 +212,8 @@ mod wasm_tests {
     /// Activate an Enterprise license once for the process so the gated
     /// encryption path passes. Idempotent.
     fn ensure_enterprise_license() {
-        use pdf_core::license::test_key::encode_license_key;
-        use pdf_core::license::{activate, validate_license_key, Tier};
+        use rectopdf::license::test_key::encode_license_key;
+        use rectopdf::license::{activate, validate_license_key, Tier};
         let key = encode_license_key(Tier::Enterprise, 0, "integration-test");
         let _ = activate(validate_license_key(&key).expect("test key must be valid"));
     }
@@ -232,7 +232,7 @@ mod wasm_tests {
         let saved = editor.save_encrypted_bytes().expect("save_encrypted_bytes");
         assert!(editor.encryption_pending()); // settings persist for future saves
 
-        let doc = pdf_core::PdfDocument::parse_with_password(saved, b"wasm-pw")
+        let doc = rectopdf::PdfDocument::parse_with_password(saved, b"wasm-pw")
             .expect("output parses with the password");
         assert_eq!(doc.page_count().unwrap(), 1);
     }
@@ -250,7 +250,7 @@ mod wasm_tests {
         assert!(!editor.encryption_pending());
         // Plain save works again.
         let saved = editor.save_bytes().unwrap();
-        pdf_core::PdfDocument::parse(saved).expect("plain re-parse");
+        rectopdf::PdfDocument::parse(saved).expect("plain re-parse");
     }
 
     // NOTE: the invalid-options Err path is not testable on the native rlib

@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use pdf_core::display::{DisplayItem, DisplayList};
-use pdf_core::document::catalog::Catalog;
-use pdf_core::document::page::Page;
-use pdf_core::parser::objects::{PdfDocument, PdfObject};
-use pdf_core::text::TextExtractor;
+use rectopdf::display::{DisplayItem, DisplayList};
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::page::Page;
+use rectopdf::parser::objects::{PdfDocument, PdfObject};
+use rectopdf::text::TextExtractor;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -242,7 +242,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn fmt_color_rgba(color: &pdf_core::content::graphics_state::Color) -> String {
+fn fmt_color_rgba(color: &rectopdf::content::graphics_state::Color) -> String {
     let [r, g, b, a] = color.to_rgba();
     format!("rgba({},{},{},{})", r, g, b, a)
 }

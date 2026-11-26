@@ -842,7 +842,7 @@ fn flatten_xfa_via_libreoffice(pdf_bytes: &[u8]) -> std::result::Result<Vec<u8>,
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir();
-    let path = dir.join(format!("pdf-core-xfa-{}-{nonce}.pdf", std::process::id()));
+    let path = dir.join(format!("rectopdf-xfa-{}-{nonce}.pdf", std::process::id()));
 
     std::fs::write(&path, pdf_bytes).map_err(|e| format!("failed to write temp file: {e}"))?;
 

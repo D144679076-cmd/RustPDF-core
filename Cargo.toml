@@ -1,15 +1,15 @@
 [package]
-name = "pdf-core"
+name = "rectopdf"
 version = "0.3.0"
 edition = "2021"
 rust-version = "1.87"
-description = "WASM-ready PDF engine in Rust: parse, render, edit, forms, PAdES signatures, PDF/A and PDF/UA"
+description = "Recto is a PDF SDK written in Rust and compiled to WebAssembly that lets apps view, search, edit, sign and redact PDFs — in the browser or natively."
 license = "Elastic-2.0"
 repository = "https://github.com/D144679076-cmd/RustPDF-SDK"
 homepage = "https://github.com/D144679076-cmd/RustPDF-SDK"
-documentation = "https://docs.rs/pdf-core"
+documentation = "https://docs.rs/rectopdf"
 readme = "README.md"
-keywords = ["pdf", "wasm", "pdf-editor", "digital-signature", "pdfa"]
+keywords = ["pdf", "wasm", "pdf-editor", "digital-signature", "redaction"]
 categories = ["parser-implementations", "encoding", "wasm", "text-processing"]
 # Publish only what the crate needs to build and run its unit tests. Integration
 # tests, snapshot fixtures (~90 MB), planning docs (.doc, phase) and the
@@ -190,7 +190,7 @@ required-features = ["server"]
 [dev-dependencies]
 # Self dev-dependency: turns on the test-only license signing key for `cargo test`
 # (unit + integration tests). Stripped from the published manifest (path-only).
-pdf-core = { path = ".", features = ["license-test-key"] }
+rectopdf = { path = ".", features = ["license-test-key"] }
 pretty_assertions = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

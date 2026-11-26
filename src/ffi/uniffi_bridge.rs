@@ -1,6 +1,6 @@
 //! uniffi bridge — Phase 4b (Swift / iOS) and Phase 4c (Kotlin / Android).
 //!
-//! Uses uniffi proc-macro annotations to expose pdf-core to Swift and Kotlin.
+//! Uses uniffi proc-macro annotations to expose Recto to Swift and Kotlin.
 //! Language bindings are generated at SDK-build time with:
 //!
 //! ```bash
@@ -8,15 +8,15 @@
 //! cargo build --release --features mobile
 //!
 //! # Generate Swift bindings (XCFramework step):
-//! uniffi-bindgen generate --library target/release/libpdf_core.dylib \
+//! uniffi-bindgen generate --library target/release/librectopdf.dylib \
 //!     --language swift --out-dir mobile/ios/Sources/PdfCore
 //!
 //! # Generate Kotlin bindings (AAR step):
-//! uniffi-bindgen generate --library target/release/libpdf_core.so \
+//! uniffi-bindgen generate --library target/release/librectopdf.so \
 //!     --language kotlin --out-dir mobile/android/src/main/kotlin/com/example/pdfcore
 //! ```
 //!
-//! The UDL file (`src/ffi/pdf_core.udl`) provides a human-readable API
+//! The UDL file (`src/ffi/rectopdf.udl`) provides a human-readable API
 //! reference and can also be used directly with `uniffi-bindgen generate`
 //! against the UDL file instead of the compiled library.
 
@@ -33,7 +33,7 @@ use crate::text::search::search_document as core_search;
 
 /// Cross-language error type exposed via uniffi.
 ///
-/// Matches the `[Error] enum PdfError` in `pdf_core.udl`.
+/// Matches the `[Error] enum PdfError` in `rectopdf.udl`.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum PdfError {
     #[error("PDF parse error: {message}")]
@@ -63,7 +63,7 @@ impl From<crate::error::PdfError> for PdfError {
 
 // ── SearchResult ───────────────────────────────────────────────────────────
 
-/// A single search match. Matches `dictionary SearchResult` in `pdf_core.udl`.
+/// A single search match. Matches `dictionary SearchResult` in `rectopdf.udl`.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SearchResult {
     /// 0-based index of the page containing this match.
@@ -76,7 +76,7 @@ pub struct SearchResult {
 
 // ── PdfDocument ────────────────────────────────────────────────────────────
 
-/// A parsed PDF document. Matches `interface PdfDocument` in `pdf_core.udl`.
+/// A parsed PDF document. Matches `interface PdfDocument` in `rectopdf.udl`.
 ///
 /// uniffi wraps this in `Arc<PdfDocument>` at the FFI boundary so it is
 /// reference-counted across Swift and Kotlin.
@@ -114,7 +114,7 @@ impl PdfDocument {
 
 // ── namespace functions ────────────────────────────────────────────────────
 
-/// Parse a PDF from raw bytes. Matches `parse_document` in `pdf_core.udl`.
+/// Parse a PDF from raw bytes. Matches `parse_document` in `rectopdf.udl`.
 #[uniffi::export]
 pub fn parse_document(data: Vec<u8>) -> Result<Arc<PdfDocument>, PdfError> {
     let doc = CoreDocument::parse(data)?;
@@ -124,7 +124,7 @@ pub fn parse_document(data: Vec<u8>) -> Result<Arc<PdfDocument>, PdfError> {
 }
 
 /// Parse an encrypted PDF with a password. Requires the `crypto` feature.
-/// Matches `parse_document_with_password` in `pdf_core.udl`.
+/// Matches `parse_document_with_password` in `rectopdf.udl`.
 #[cfg(feature = "crypto")]
 #[uniffi::export]
 pub fn parse_document_with_password(
@@ -138,7 +138,7 @@ pub fn parse_document_with_password(
 }
 
 /// Search all pages of `doc` for `query`.
-/// Matches `search_document` in `pdf_core.udl`.
+/// Matches `search_document` in `rectopdf.udl`.
 #[uniffi::export]
 pub fn search_document(
     doc: Arc<PdfDocument>,

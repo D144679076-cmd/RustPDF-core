@@ -1,6 +1,6 @@
 //! Raw C FFI layer — Phase 4a.
 //!
-//! Exposes pdf-core as a C-ABI library callable from Swift, Kotlin/JNI, C, or
+//! Exposes Recto as a C-ABI library callable from Swift, Kotlin/JNI, C, or
 //! any language with a C foreign-function interface.
 //!
 //! ## Ownership contract
@@ -337,7 +337,7 @@ pub unsafe extern "C" fn pdf_document_search(
 /// Passing `NULL` is a no-op.
 ///
 /// # Safety
-/// - `s` must be a pointer previously returned by a pdf-core C API function
+/// - `s` must be a pointer previously returned by a Recto C API function
 ///   and not yet freed.
 #[no_mangle]
 pub unsafe extern "C" fn pdf_free_string(s: *mut c_char) {

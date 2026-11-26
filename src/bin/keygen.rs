@@ -8,9 +8,9 @@
 //! ```text
 //! # one-time: create a key pair (private key file is written with mode 0600)
 //! cargo run --features license-signing --bin keygen -- --generate-keypair --out release.key
-//! #   prints the PUBLIC key; set it as PDF_CORE_LICENSE_PUBKEY when building releases
+//! #   prints the PUBLIC key; commit it in src/license/release_pubkey.rs before a release
 //!
-//! # issue keys (private key from --private-key-file or $PDF_CORE_LICENSE_PRIVATE_KEY)
+//! # issue keys (private key from --private-key-file or $RECTOPDF_LICENSE_PRIVATE_KEY)
 //! cargo run --features license-signing --bin keygen -- --private-key-file release.key \
 //!     --tier pro --licensee "Acme Corp" --expiry 2027-01-01 --domain app.acme.com --domain '*.acme.io'
 //!
@@ -21,9 +21,9 @@
 //! Private key file format: 64 hex characters (the 32-byte Ed25519 seed).
 
 #[cfg(not(target_arch = "wasm32"))]
-use pdf_core::license::issue::{encode_license_key_with, keypair_from_seed, seed_from_hex, to_hex};
+use rectopdf::license::issue::{encode_license_key_with, keypair_from_seed, seed_from_hex, to_hex};
 #[cfg(not(target_arch = "wasm32"))]
-use pdf_core::license::Tier;
+use rectopdf::license::Tier;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn die(msg: &str) -> ! {
@@ -81,14 +81,14 @@ fn main() {
 }
 
 /// Read the private key (hex seed) from `--private-key-file` or the
-/// `PDF_CORE_LICENSE_PRIVATE_KEY` environment variable.
+/// `RECTOPDF_LICENSE_PRIVATE_KEY` environment variable.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_seed(args: &[String]) -> [u8; 32] {
     let text = match flag_value(args, "--private-key-file") {
         Some(path) => std::fs::read_to_string(&path)
             .unwrap_or_else(|e| die(&format!("cannot read private key file '{path}': {e}"))),
-        None => std::env::var("PDF_CORE_LICENSE_PRIVATE_KEY").unwrap_or_else(|_| {
-            die("private key required: pass --private-key-file <path> or set PDF_CORE_LICENSE_PRIVATE_KEY")
+        None => std::env::var("RECTOPDF_LICENSE_PRIVATE_KEY").unwrap_or_else(|_| {
+            die("private key required: pass --private-key-file <path> or set RECTOPDF_LICENSE_PRIVATE_KEY")
         }),
     };
     seed_from_hex(&text).unwrap_or_else(|e| die(&e.to_string()))

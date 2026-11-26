@@ -83,13 +83,13 @@ pub struct WasmEditor {
 impl WasmEditor {
     /// Open an existing PDF for editing.
     pub fn open(bytes: &[u8]) -> Result<WasmEditor, JsError> {
-        log::info!("[pdf-core] WasmEditor::open — {} bytes", bytes.len());
+        log::info!("[recto] WasmEditor::open — {} bytes", bytes.len());
         let original_bytes = bytes.to_vec();
         let editor = crate::editor::PdfEditor::open(bytes.to_vec()).map_err(|e| {
-            log::error!("[pdf-core] WasmEditor::open failed: {}", e);
+            log::error!("[recto] WasmEditor::open failed: {}", e);
             JsError::new(&e.to_string())
         })?;
-        log::info!("[pdf-core] WasmEditor::open — ok");
+        log::info!("[recto] WasmEditor::open — ok");
         Ok(WasmEditor {
             editor,
             original_bytes,
@@ -117,17 +117,17 @@ impl WasmEditor {
     #[cfg(feature = "crypto")]
     pub fn open_with_password(bytes: &[u8], password: &str) -> Result<WasmEditor, JsError> {
         log::info!(
-            "[pdf-core] WasmEditor::open_with_password — {} bytes",
+            "[recto] WasmEditor::open_with_password — {} bytes",
             bytes.len()
         );
         let original_bytes = bytes.to_vec();
         let editor =
             crate::editor::PdfEditor::open_with_password(bytes.to_vec(), password.as_bytes())
                 .map_err(|e| {
-                    log::error!("[pdf-core] WasmEditor::open_with_password failed: {}", e);
+                    log::error!("[recto] WasmEditor::open_with_password failed: {}", e);
                     JsError::new(&e.to_string())
                 })?;
-        log::info!("[pdf-core] WasmEditor::open_with_password — ok");
+        log::info!("[recto] WasmEditor::open_with_password — ok");
         Ok(WasmEditor {
             editor,
             original_bytes,
@@ -222,7 +222,7 @@ impl WasmEditor {
         #[cfg(feature = "crypto")]
         super::check_permission(&self.editor.doc, |p| p.can_assemble, "assemble")?;
         log::debug!(
-            "[pdf-core] add_blank_page index={} {}×{}",
+            "[recto] add_blank_page index={} {}×{}",
             index,
             width_pt,
             height_pt
@@ -235,7 +235,7 @@ impl WasmEditor {
     pub fn delete_page(&mut self, index: usize) -> Result<(), JsError> {
         #[cfg(feature = "crypto")]
         super::check_permission(&self.editor.doc, |p| p.can_assemble, "assemble")?;
-        log::debug!("[pdf-core] delete_page index={}", index);
+        log::debug!("[recto] delete_page index={}", index);
         crate::editor::delete_page(&mut self.editor, index)
             .map_err(|e| JsError::new(&e.to_string()))
     }
@@ -244,14 +244,14 @@ impl WasmEditor {
     pub fn move_page(&mut self, from_index: usize, to_index: usize) -> Result<(), JsError> {
         #[cfg(feature = "crypto")]
         super::check_permission(&self.editor.doc, |p| p.can_assemble, "assemble")?;
-        log::debug!("[pdf-core] move_page from={} to={}", from_index, to_index);
+        log::debug!("[recto] move_page from={} to={}", from_index, to_index);
         crate::editor::move_page(&mut self.editor, from_index, to_index)
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
     /// Set the rotation of page `index` to `degrees` clockwise (must be multiple of 90).
     pub fn rotate_page(&mut self, index: usize, degrees: i32) -> Result<(), JsError> {
-        log::debug!("[pdf-core] rotate_page index={} degrees={}", index, degrees);
+        log::debug!("[recto] rotate_page index={} degrees={}", index, degrees);
         crate::editor::rotate_page(&mut self.editor, index, degrees)
             .map_err(|e| JsError::new(&e.to_string()))
     }
@@ -837,7 +837,7 @@ impl WasmEditor {
     /// `x`/`y` are CTM-corrected PDF user-space coordinates (origin
     /// bottom-left).  Returns `"[]"` for scanned/image-only pages.
     pub fn enter_edit_mode(&mut self, page_index: usize) -> Result<String, JsError> {
-        log::debug!("[pdf-core] enter_edit_mode page={}", page_index);
+        log::debug!("[recto] enter_edit_mode page={}", page_index);
         let session = crate::editor::build_edit_session(&self.editor.doc, page_index)
             .map_err(|e| JsError::new(&e.to_string()))?;
         let json = frames_to_json(&self.editor.doc, page_index, &session.frames);
@@ -852,7 +852,7 @@ impl WasmEditor {
     /// does not exist or `frame_id` is out of range.
     pub fn commit_text_edit(&mut self, page_index: usize, frame_id: usize, new_text: &str) -> bool {
         log::debug!(
-            "[pdf-core] commit_text_edit page={} frame={} text={:?}",
+            "[recto] commit_text_edit page={} frame={} text={:?}",
             page_index,
             frame_id,
             new_text
@@ -871,7 +871,7 @@ impl WasmEditor {
     /// Returns `true` if a modified session was actually written back to the
     /// page (so the host knows it must re-render), `false` if nothing changed.
     pub fn exit_edit_mode(&mut self, page_index: usize) -> Result<bool, JsError> {
-        log::debug!("[pdf-core] exit_edit_mode page={}", page_index);
+        log::debug!("[recto] exit_edit_mode page={}", page_index);
         if let Some(session) = self.edit_sessions.remove(&page_index) {
             // Only write back a session that was actually patched via
             // `commit_text_edit`. An unmodified session was built only to feed
@@ -883,7 +883,7 @@ impl WasmEditor {
                 return Ok(true);
             }
             log::debug!(
-                "[pdf-core] exit_edit_mode page={} — session unmodified, skipping write-back",
+                "[recto] exit_edit_mode page={} — session unmodified, skipping write-back",
                 page_index
             );
         }
@@ -1309,7 +1309,7 @@ impl WasmEditor {
     /// every page before serialisation. Subsequent calls to `save` or edit
     /// methods work on the new bytes.
     pub fn save(&mut self) -> Result<js_sys::Uint8Array, JsError> {
-        log::debug!("[pdf-core] WasmEditor::save — serialising incremental update");
+        log::debug!("[recto] WasmEditor::save — serialising incremental update");
         // Encrypt-on-write is pending: `save_append` cannot retroactively
         // encrypt plaintext bytes — the host must call `save_encrypted`.
         #[cfg(feature = "crypto")]
@@ -1346,11 +1346,11 @@ impl WasmEditor {
             self.watermarked = true;
         }
         let new_bytes = self.editor.save_append(&self.original_bytes).map_err(|e| {
-            log::error!("[pdf-core] WasmEditor::save failed: {}", e);
+            log::error!("[recto] WasmEditor::save failed: {}", e);
             JsError::new(&e.to_string())
         })?;
         log::info!(
-            "[pdf-core] WasmEditor::save — {} bytes written",
+            "[recto] WasmEditor::save — {} bytes written",
             new_bytes.len()
         );
         self.original_bytes = new_bytes.clone();

@@ -77,14 +77,14 @@ impl WasmEditor {
     /// Coordinates are PDF user-space (origin bottom-left). Returns `"[]"` for
     /// scanned/image-only pages.
     pub fn text_edit_enter(&mut self, page_index: usize) -> Result<String, JsError> {
-        log::debug!("[pdf-core] text_edit_enter page={}", page_index);
+        log::debug!("[recto] text_edit_enter page={}", page_index);
 
         // Editing a signed PDF invalidates its signature on save. Surface this
         // (the host can also gate on `is_signed()`); we warn rather than refuse
         // so the host keeps control of the UX.
         if self.editor.doc.is_signed() {
             log::warn!(
-                "[pdf-core] text_edit_enter on a SIGNED document (page={}): committing \
+                "[recto] text_edit_enter on a SIGNED document (page={}): committing \
                  edits will invalidate the digital signature",
                 page_index
             );
@@ -151,7 +151,7 @@ impl WasmEditor {
                     doc.preload_stream(*id, bytes);
                 }
                 log::debug!(
-                    "[pdf-core] text_edit_enter rebuilt edit-model doc via clone (generation={})",
+                    "[recto] text_edit_enter rebuilt edit-model doc via clone (generation={})",
                     generation
                 );
                 self.edit_model_doc = Some((generation, doc));

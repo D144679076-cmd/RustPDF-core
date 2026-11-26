@@ -7,7 +7,7 @@
 
 #[cfg(feature = "wasm-viewer")]
 mod viewer_tests {
-    use pdf_core::wasm::document::{RenderResult, WasmDocument, WasmRenderer};
+    use rectopdf::wasm::document::{RenderResult, WasmDocument, WasmRenderer};
     use std::path::PathBuf;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -28,9 +28,9 @@ mod viewer_tests {
         let _: fn(&[u8]) -> Result<WasmDocument, wasm_bindgen::JsError> = WasmDocument::parse;
         let _: fn(&WasmDocument, usize, f64) -> Result<RenderResult, wasm_bindgen::JsError> =
             WasmRenderer::render_page;
-        let _ = pdf_core::wasm::init_logging;
-        let _ = pdf_core::wasm::is_pdf_encrypted;
-        let _ = pdf_core::wasm::available_fonts;
+        let _ = rectopdf::wasm::init_logging;
+        let _ = rectopdf::wasm::is_pdf_encrypted;
+        let _ = rectopdf::wasm::available_fonts;
     }
 
     #[test]

@@ -4,8 +4,8 @@
 /// functions pass the license check. Idempotent — safe to call from every test.
 #[cfg(feature = "crypto")]
 fn ensure_pro_license() {
-    use pdf_core::license::test_key::encode_license_key;
-    use pdf_core::license::{activate, validate_license_key, Tier};
+    use rectopdf::license::test_key::encode_license_key;
+    use rectopdf::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Pro, 0, "integration-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license); // ignore error if already activated
@@ -16,8 +16,8 @@ fn ensure_pro_license() {}
 
 #[cfg(feature = "writer")]
 mod redact_tests {
-    use pdf_core::editor::{apply_redactions, PdfEditor, RedactZone};
-    use pdf_core::parser::objects::PdfDocument;
+    use rectopdf::editor::{apply_redactions, PdfEditor, RedactZone};
+    use rectopdf::parser::objects::PdfDocument;
     use std::fs;
 
     fn load(name: &str) -> Vec<u8> {
@@ -80,8 +80,8 @@ mod redact_tests {
 
 #[cfg(feature = "writer")]
 mod extract_tests {
-    use pdf_core::editor::extract_pages;
-    use pdf_core::parser::objects::PdfDocument;
+    use rectopdf::editor::extract_pages;
+    use rectopdf::parser::objects::PdfDocument;
     use std::fs;
 
     fn load(name: &str) -> Vec<u8> {
@@ -160,8 +160,8 @@ mod extract_tests {
 
 #[cfg(feature = "writer")]
 mod merge_tests {
-    use pdf_core::editor::MergeBuilder;
-    use pdf_core::parser::objects::PdfDocument;
+    use rectopdf::editor::MergeBuilder;
+    use rectopdf::parser::objects::PdfDocument;
     use std::fs;
 
     fn load(name: &str) -> Vec<u8> {
@@ -179,7 +179,7 @@ mod merge_tests {
         let err = MergeBuilder::new().merge().unwrap_err();
         assert!(
             format!("{}", err).contains("at least one source")
-                || matches!(err, pdf_core::PdfError::InvalidStructure { .. })
+                || matches!(err, rectopdf::PdfError::InvalidStructure { .. })
         );
     }
 

@@ -16,8 +16,8 @@
 //!   `/Alt` (for alt-text round-trip tests).
 //! - `tagged_ua2.pdf` — PDF 2.0 variant (`pdfuaid:rev=2020`).
 
-use pdf_core::compliance;
-use pdf_core::writer::tagged::TaggedDocument;
+use rectopdf::compliance;
+use rectopdf::writer::tagged::TaggedDocument;
 
 fn main() {
     let out_dir = "tests/fixtures";
@@ -25,7 +25,7 @@ fn main() {
     // 1. Minimal tagged document.
     let mut doc = TaggedDocument::new("en-US").unwrap();
     doc.set_title("Tagged Minimal");
-    doc.set_author("pdf-core");
+    doc.set_author("Recto");
     doc.add_page(595.0, 842.0).unwrap();
     doc.tagged_text(0, "H1", "F1", 18.0, 72.0, 720.0, "Chapter 1")
         .unwrap();
@@ -42,7 +42,7 @@ fn main() {
         .unwrap();
     let root = doc.tree().root();
     let fig = match doc.tree().elem(root).unwrap().children.last() {
-        Some(pdf_core::writer::tagged::StructChild::Element(e)) => *e,
+        Some(rectopdf::writer::tagged::StructChild::Element(e)) => *e,
         other => panic!("expected element child, got {other:?}"),
     };
     doc.tree_mut().elem_mut(fig).unwrap().alt = Some("Company logo".to_owned());
@@ -65,7 +65,7 @@ fn main() {
         "tagged_ua2.pdf",
     ] {
         let data = std::fs::read(format!("{out_dir}/{name}")).unwrap();
-        let parsed = pdf_core::parser::objects::PdfDocument::parse(data).unwrap();
+        let parsed = rectopdf::parser::objects::PdfDocument::parse(data).unwrap();
         let v = if name == "tagged_ua2.pdf" {
             compliance::validate_pdfua_2(&parsed).unwrap()
         } else {

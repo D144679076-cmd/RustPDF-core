@@ -10,10 +10,10 @@
 //! - `text_rotated.pdf` — horizontal + 90°/180°/270° runs; rotated lines
 //!   must be grouped per orientation.
 
-use pdf_core::document::catalog::Catalog;
-use pdf_core::document::page::Page;
-use pdf_core::parser::objects::PdfDocument;
-use pdf_core::text::TextExtractor;
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::page::Page;
+use rectopdf::parser::objects::PdfDocument;
+use rectopdf::text::TextExtractor;
 
 fn extract(fixture: &str) -> (PdfDocument, TextExtractor) {
     let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), fixture);

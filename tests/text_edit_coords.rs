@@ -7,13 +7,13 @@
 
 #![cfg(feature = "writer")]
 
-use pdf_core::document::catalog::Catalog;
-use pdf_core::document::page::Page;
-use pdf_core::editor::{
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::page::Page;
+use rectopdf::editor::{
     apply_redactions, build_text_model, commit_block, commit_edit_session, encode_in_font,
     EditBlock, PdfEditor, RedactZone,
 };
-use pdf_core::PdfDocument;
+use rectopdf::PdfDocument;
 use std::path::PathBuf;
 
 fn fixture(rel: &str) -> Vec<u8> {
@@ -33,8 +33,8 @@ fn page_of(doc: &PdfDocument, i: usize) -> Page {
 /// Activate a Pro license once (redaction is gated); idempotent.
 #[cfg(feature = "crypto")]
 fn ensure_pro_license() {
-    use pdf_core::license::test_key::encode_license_key;
-    use pdf_core::license::{activate, validate_license_key, Tier};
+    use rectopdf::license::test_key::encode_license_key;
+    use rectopdf::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Pro, 0, "text-edit-coords-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license);
@@ -119,7 +119,7 @@ fn redact_box_nested_cm() {
     let data = fixture("vi/tieng-viet.pdf");
     let doc = PdfDocument::parse(data.clone()).expect("parse");
     let before = build_text_model(&doc, 0).expect("model");
-    let count = |m: &pdf_core::editor::TextModel| {
+    let count = |m: &rectopdf::editor::TextModel| {
         m.blocks.iter().filter(|b| b.text == "Tiếng Việt").count()
     };
     assert!(count(&before) >= 1);

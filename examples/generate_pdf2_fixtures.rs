@@ -21,14 +21,14 @@
 //! writer implements R6 encryption (plan §7: read side first, write side
 //! second); the R6 *read* path stays covered by crafted-bytes unit tests.
 
-use pdf_core::document::associated_files::AfRelationship;
-use pdf_core::parser::objects::{PdfDict, PdfObject};
-use pdf_core::writer::{EmitVersion, PdfWriter};
+use rectopdf::document::associated_files::AfRelationship;
+use rectopdf::parser::objects::{PdfDict, PdfObject};
+use rectopdf::writer::{EmitVersion, PdfWriter};
 
 fn pages_with_one_page(writer: &mut PdfWriter) -> u32 {
     // Empty page content stream (unfiltered — fixture stays inspectable).
     let content = writer.add_object(PdfObject::Stream(Box::new(
-        pdf_core::writer::streams::make_raw_stream(Vec::new(), {
+        rectopdf::writer::streams::make_raw_stream(Vec::new(), {
             let mut d = PdfDict::new();
             d.insert("Length".to_owned(), PdfObject::Integer(0));
             d
@@ -73,7 +73,7 @@ fn catalog(writer: &mut PdfWriter) -> u32 {
     }))
 }
 
-fn main() -> pdf_core::Result<()> {
+fn main() -> rectopdf::Result<()> {
     // --- pdf2-minimal.pdf -----------------------------------------------------
     let bytes = {
         let mut writer = PdfWriter::new();
@@ -82,7 +82,7 @@ fn main() -> pdf_core::Result<()> {
         writer.serialize_all(cat, None, None)?
     };
     std::fs::write("tests/fixtures/pdf2-minimal.pdf", &bytes).map_err(|e| {
-        pdf_core::error::PdfError::write_error(format!("fixture write failed: {e}"))
+        rectopdf::error::PdfError::write_error(format!("fixture write failed: {e}"))
     })?;
     println!("pdf2-minimal.pdf  ({} bytes)", bytes.len());
 
@@ -110,7 +110,7 @@ fn main() -> pdf_core::Result<()> {
         writer.serialize_all(cat, None, None)?
     };
     std::fs::write("tests/fixtures/pdf2-associated-files.pdf", &bytes).map_err(|e| {
-        pdf_core::error::PdfError::write_error(format!("fixture write failed: {e}"))
+        rectopdf::error::PdfError::write_error(format!("fixture write failed: {e}"))
     })?;
     println!("pdf2-associated-files.pdf  ({} bytes)", bytes.len());
 
@@ -122,16 +122,16 @@ fn main() -> pdf_core::Result<()> {
 
         // Pooled revocation material — ASCII stand-ins for DER blobs.
         let cert = writer.add_object(PdfObject::Stream(Box::new(
-            pdf_core::writer::streams::make_raw_stream(b"DER-CERT-POOL".to_vec(), PdfDict::new()),
+            rectopdf::writer::streams::make_raw_stream(b"DER-CERT-POOL".to_vec(), PdfDict::new()),
         )));
         let ocsp = writer.add_object(PdfObject::Stream(Box::new(
-            pdf_core::writer::streams::make_raw_stream(b"DER-OCSP-POOL".to_vec(), PdfDict::new()),
+            rectopdf::writer::streams::make_raw_stream(b"DER-OCSP-POOL".to_vec(), PdfDict::new()),
         )));
         let crl = writer.add_object(PdfObject::Stream(Box::new(
-            pdf_core::writer::streams::make_raw_stream(b"DER-CRL-POOL".to_vec(), PdfDict::new()),
+            rectopdf::writer::streams::make_raw_stream(b"DER-CRL-POOL".to_vec(), PdfDict::new()),
         )));
         let ts = writer.add_object(PdfObject::Stream(Box::new(
-            pdf_core::writer::streams::make_raw_stream(b"DER-TS-TOKEN".to_vec(), PdfDict::new()),
+            rectopdf::writer::streams::make_raw_stream(b"DER-TS-TOKEN".to_vec(), PdfDict::new()),
         )));
 
         let vri = writer.add_object(PdfObject::Dictionary({
@@ -179,7 +179,7 @@ fn main() -> pdf_core::Result<()> {
         // Signature field + AcroForm pointing at the DSS (envelope only —
         // /Contents bytes are placeholders, not a valid CMS structure).
         let sigstream = writer.add_object(PdfObject::Stream(Box::new(
-            pdf_core::writer::streams::make_raw_stream(vec![0u8; 128], {
+            rectopdf::writer::streams::make_raw_stream(vec![0u8; 128], {
                 let mut d = PdfDict::new();
                 d.insert("Type".to_owned(), PdfObject::Name("Sig".to_owned()));
                 d.insert(
@@ -221,7 +221,7 @@ fn main() -> pdf_core::Result<()> {
         writer.serialize_all(cat, None, None)?
     };
     std::fs::write("tests/fixtures/pdf2-signed-ltv.pdf", &bytes).map_err(|e| {
-        pdf_core::error::PdfError::write_error(format!("fixture write failed: {e}"))
+        rectopdf::error::PdfError::write_error(format!("fixture write failed: {e}"))
     })?;
     println!("pdf2-signed-ltv.pdf  ({} bytes)", bytes.len());
 

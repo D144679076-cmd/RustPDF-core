@@ -1,4 +1,4 @@
-use pdf_core::streaming::{ByteCache, StreamingDocument};
+use rectopdf::streaming::{ByteCache, StreamingDocument};
 
 // ---------------------------------------------------------------------------
 // ByteCache tests

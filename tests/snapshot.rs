@@ -15,7 +15,7 @@
 //! the harness must stay dependency-free and WASM-safe (rules R2/R3).
 #![cfg(feature = "render")]
 
-use pdf_core::{render::render_page_rgba, PdfDocument};
+use rectopdf::{render::render_page_rgba, PdfDocument};
 use std::path::{Path, PathBuf};
 
 /// Per-pixel channel delta budget: pixels with any channel differing more

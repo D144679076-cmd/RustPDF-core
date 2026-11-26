@@ -2,11 +2,11 @@
 
 #![cfg(feature = "writer")]
 
-use pdf_core::document::catalog::Catalog;
-use pdf_core::document::outline::parse_outlines;
-use pdf_core::document::{set_document_outline, OutlineEntry};
-use pdf_core::editor::PdfEditor;
-use pdf_core::parser::objects::PdfDocument;
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::outline::parse_outlines;
+use rectopdf::document::{set_document_outline, OutlineEntry};
+use rectopdf::editor::PdfEditor;
+use rectopdf::parser::objects::PdfDocument;
 
 fn load(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

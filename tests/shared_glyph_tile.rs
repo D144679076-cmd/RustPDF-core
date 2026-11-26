@@ -2,9 +2,9 @@
 //! so no original glyph ink survives to the right of it.
 #![cfg(all(feature = "wasm-core", feature = "render"))]
 
-use pdf_core::render::render_page_rgba;
-use pdf_core::wasm::editor::WasmEditor;
-use pdf_core::PdfDocument;
+use rectopdf::render::render_page_rgba;
+use rectopdf::wasm::editor::WasmEditor;
+use rectopdf::PdfDocument;
 use std::path::PathBuf;
 
 #[test]
