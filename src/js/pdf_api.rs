@@ -168,8 +168,8 @@ fn build_event_js(ev: &JsEvent) -> String {
     }
 }
 
-/// Wrap `s` in a JS string literal with escaping.
+/// Wrap `s` in a JS string literal, escaping quotes, backslashes, control
+/// characters and U+2028/2029 so it cannot break out of the literal.
 fn js_str(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{}\"", escaped)
+    crate::str_literal::quote(s)
 }

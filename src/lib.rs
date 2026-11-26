@@ -38,6 +38,8 @@ pub mod render;
 pub mod server;
 #[cfg(feature = "signatures")]
 pub mod signatures;
+#[cfg(any(feature = "js-actions", feature = "wasm-core", feature = "wasm-viewer"))]
+pub(crate) mod str_literal;
 pub mod streaming;
 pub mod text;
 #[cfg(any(feature = "wasm-core", feature = "wasm-viewer"))]

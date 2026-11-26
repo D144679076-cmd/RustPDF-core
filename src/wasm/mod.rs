@@ -166,30 +166,10 @@ pub(crate) fn json_opt_str(s: &Option<String>) -> String {
 
 /// Encode `s` as a JSON string literal (including the surrounding quotes).
 ///
-/// Escapes `"` and `\`, every control char below U+0020 (short forms for
-/// `\b \f \n \r \t`, otherwise `\u00XX`) and U+2028/U+2029 so the output is
-/// valid JSON and valid JavaScript source.
+/// Thin wrapper over [`crate::str_literal::quote`]; the output is valid JSON
+/// and valid JavaScript source.
 pub(crate) fn json_str(s: &str) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    crate::str_literal::quote(s)
 }
 
 pub(crate) fn outline_to_json(items: &[crate::document::outline::OutlineItem]) -> String {
