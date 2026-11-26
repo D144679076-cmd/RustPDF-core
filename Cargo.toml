@@ -67,7 +67,13 @@ cbc = { version = "0.1", optional = true }
 # signing code is only reachable from the `license-signing` feature (keygen).
 ed25519-compact = { version = "2", default-features = false }
 base64 = { version = "0.21", optional = true }
-rsa = { version = "0.9", optional = true, features = ["sha2"] }
+# rsa 0.10 fixes RUSTSEC-2023-0071 (Marvin). Default features are off on purpose: the
+# default `getrandom` feature pulls getrandom 0.4, which does not build for
+# wasm32-unknown-unknown without a consumer-side `--cfg` flag. Signing instead passes
+# its own CSPRNG (see src/signatures/rsa_ops.rs), so no consumer config is needed.
+# SHA-2 for RSA comes from rsa's own `rsa::sha2` re-export (digest 0.11), so the
+# crate-wide `sha2 = "0.10"` used by PDF encryption/hashing is untouched.
+rsa = { version = "0.10", optional = true, default-features = false, features = ["encoding", "pkcs1v15"] }
 sha1 = { version = "0.11", optional = true }
 x509-cert = { version = "0.2", optional = true }
 # Random IV source for AES-CBC encryption on write. The `js` feature routes to
@@ -189,7 +195,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 axum-test = "14"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.4", features = ["util"] }
-rsa = "0.9"
+rsa = { version = "0.10", features = ["getrandom"] }
 sha2 = "0.10"
 x509-cert = "0.2"
 

@@ -12,8 +12,8 @@ mod tests {
     use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
     use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
     use rsa::signature::{SignatureEncoding, Signer, Verifier};
-    use rsa::{RsaPrivateKey, RsaPublicKey};
-    use sha2::{Sha256, Sha384, Sha512};
+    use rsa::{PrivateKey, PublicKey};
+    use rsa::sha2::{Sha256, Sha384, Sha512};
     use std::path::PathBuf;
 
     fn fixture(rel: &str) -> Vec<u8> {
@@ -23,16 +23,16 @@ mod tests {
         std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read fixture {rel}: {e}"))
     }
 
-    fn private_key() -> RsaPrivateKey {
-        RsaPrivateKey::from_pkcs8_der(&fixture("test_key.der")).expect("test key parses")
+    fn private_key() -> PrivateKey {
+        PrivateKey::from_pkcs8_der(&fixture("test_key.der")).expect("test key parses")
     }
 
-    fn public_key(spki: &str) -> RsaPublicKey {
-        RsaPublicKey::from_public_key_der(&fixture(spki)).expect("spki parses")
+    fn public_key(spki: &str) -> PublicKey {
+        PublicKey::from_public_key_der(&fixture(spki)).expect("spki parses")
     }
 
     /// Verify with the digest selected by `bits` (256/384/512).
-    fn verify(pk: &RsaPublicKey, bits: u32, msg: &[u8], sig: &[u8]) -> bool {
+    fn verify(pk: &PublicKey, bits: u32, msg: &[u8], sig: &[u8]) -> bool {
         let Ok(sig) = Signature::try_from(sig) else {
             return false;
         };

@@ -58,19 +58,60 @@ pub(crate) fn verify_pkcs1v15(
     use rsa::pkcs1v15::{Signature, VerifyingKey};
     use rsa::pkcs8::DecodePublicKey;
     use rsa::signature::Verifier;
-    let pub_key = rsa::RsaPublicKey::from_public_key_der(spki_der)
+    let pub_key = rsa::PublicKey::from_public_key_der(spki_der)
         .map_err(|e| RsaVerifyError::Key(e.to_string()))?;
     let signature =
         Signature::try_from(sig).map_err(|e| RsaVerifyError::Signature(e.to_string()))?;
     match hash {
-        HashAlg::Sha256 => VerifyingKey::<sha2::Sha256>::new(pub_key).verify(msg, &signature),
-        HashAlg::Sha384 => VerifyingKey::<sha2::Sha384>::new(pub_key).verify(msg, &signature),
-        HashAlg::Sha512 => VerifyingKey::<sha2::Sha512>::new(pub_key).verify(msg, &signature),
+        HashAlg::Sha256 => VerifyingKey::<rsa::sha2::Sha256>::new(pub_key).verify(msg, &signature),
+        HashAlg::Sha384 => VerifyingKey::<rsa::sha2::Sha384>::new(pub_key).verify(msg, &signature),
+        HashAlg::Sha512 => VerifyingKey::<rsa::sha2::Sha512>::new(pub_key).verify(msg, &signature),
     }
     .map_err(|e| RsaVerifyError::Mismatch(e.to_string()))
 }
 
-/// Sign `msg` with RSASSA-PKCS1-v1_5 / SHA-256.
+/// OS-backed CSPRNG handed to `rsa` for private-key blinding (Marvin
+/// mitigation, RUSTSEC-2023-0071). Uses `getrandom` 0.2, which the `crypto`
+/// feature already depends on and which routes to `crypto.getRandomValues` on
+/// wasm32 (`js` feature), so no consumer-side configuration is needed.
+struct OsBlindingRng;
+
+/// Failure of the OS random source.
+#[derive(Debug)]
+struct OsRngError;
+
+impl fmt::Display for OsRngError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OS random number generator unavailable")
+    }
+}
+
+impl core::error::Error for OsRngError {}
+
+impl rsa::rand_core::TryRng for OsBlindingRng {
+    type Error = OsRngError;
+
+    fn try_next_u32(&mut self) -> Result<u32, OsRngError> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, OsRngError> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), OsRngError> {
+        getrandom::getrandom(dst).map_err(|_| OsRngError)
+    }
+}
+
+impl rsa::rand_core::TryCryptoRng for OsBlindingRng {}
+
+/// Sign `msg` with RSASSA-PKCS1-v1_5 / SHA-256, with blinded private-key
+/// operations (the output is deterministic regardless of blinding).
 ///
 /// - `pkcs8_der`: DER PKCS#8 `PrivateKeyInfo` holding an RSA key.
 /// - `msg`: the message to sign (hashed internally).
@@ -80,11 +121,11 @@ pub(crate) fn verify_pkcs1v15(
 pub(crate) fn sign_pkcs1v15_sha256(pkcs8_der: &[u8], msg: &[u8]) -> Result<Vec<u8>, PdfError> {
     use rsa::pkcs1v15::SigningKey;
     use rsa::pkcs8::DecodePrivateKey;
-    use rsa::signature::{SignatureEncoding, Signer};
-    let key = rsa::RsaPrivateKey::from_pkcs8_der(pkcs8_der)
+    use rsa::signature::{RandomizedSigner, SignatureEncoding};
+    let key = rsa::PrivateKey::from_pkcs8_der(pkcs8_der)
         .map_err(|e| PdfError::write_error(format!("invalid private key: {e}")))?;
-    let sig = SigningKey::<sha2::Sha256>::new(key)
-        .try_sign(msg)
+    let sig = SigningKey::<rsa::sha2::Sha256>::new(key)
+        .try_sign_with_rng(&mut OsBlindingRng, msg)
         .map_err(|e| PdfError::write_error(format!("RSA sign failed: {e}")))?;
     Ok(sig.to_vec())
 }

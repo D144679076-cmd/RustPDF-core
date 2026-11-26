@@ -254,11 +254,11 @@ mod tests {
 
     // ── Revocation: CRL + OCSP hand-built fixtures signed with the test key ──
 
-    /// Load the RSA test key (PKCS#8 DER) as an `RsaPrivateKey`.
-    fn test_rsa_key() -> rsa::RsaPrivateKey {
+    /// Load the RSA test key (PKCS#8 DER) as an `PrivateKey`.
+    fn test_rsa_key() -> rsa::PrivateKey {
         use rsa::pkcs8::DecodePrivateKey;
         let der = fixture("test_key.der");
-        rsa::RsaPrivateKey::from_pkcs8_der(&der).expect("test key parses")
+        rsa::PrivateKey::from_pkcs8_der(&der).expect("test key parses")
     }
 
     /// Name DER for "CN=<cn>": SEQ( SET( SEQ(OID 2.5.4.3, PrintableString) ) ).
@@ -408,7 +408,7 @@ mod tests {
     fn build_crl_with_key(
         issuer_name_der: &[u8],
         revoked_serial: Option<&[u8]>,
-        key: rsa::RsaPrivateKey,
+        key: rsa::PrivateKey,
     ) -> Vec<u8> {
         let tbs = {
             let mut c = der_int_u32(1); // version v2
@@ -430,7 +430,7 @@ mod tests {
         // Sign the TBSCertList TLV bytes with RSA PKCS#1v15-SHA256.
         use rsa::pkcs1v15::SigningKey;
         use rsa::signature::{SignatureEncoding, Signer};
-        let signing = SigningKey::<sha2::Sha256>::new(key);
+        let signing = SigningKey::<rsa::sha2::Sha256>::new(key);
         let sig = signing.sign(&tbs).to_bytes().to_vec();
 
         // CertificateList ::= SEQ { tbs, AlgId, BIT STRING }
@@ -510,7 +510,7 @@ mod tests {
     fn build_ocsp_signed_by(
         cert_der: &[u8],
         issuer_cert_der: &[u8],
-        key: rsa::RsaPrivateKey,
+        key: rsa::PrivateKey,
         good: bool,
         nonce: Option<u64>,
     ) -> Vec<u8> {
@@ -575,7 +575,7 @@ mod tests {
         // BasicOCSPResponse: SEQ { ResponseData TLV, AlgId, BIT STRING, [0] certs }
         use rsa::pkcs1v15::SigningKey;
         use rsa::signature::{SignatureEncoding, Signer};
-        let signing = SigningKey::<sha2::Sha256>::new(key);
+        let signing = SigningKey::<rsa::sha2::Sha256>::new(key);
         let sig = signing.sign(&response_data).to_bytes().to_vec();
         let certs_block = {
             // Responder cert: the test key signs the response, so embed the
@@ -728,7 +728,7 @@ mod tests {
         // Sign the attrs SET (RFC 5652 §5.4 re-wrap).
         use rsa::pkcs1v15::SigningKey;
         use rsa::signature::{SignatureEncoding, Signer};
-        let sig = SigningKey::<Sha256>::new(key)
+        let sig = SigningKey::<rsa::sha2::Sha256>::new(key)
             .sign(&der_set(&attrs))
             .to_bytes()
             .to_vec();
@@ -1011,7 +1011,7 @@ mod tests {
                 .expect("root");
             let subject = x509_cert::der::Encode::to_der(&root.tbs_certificate.subject)
                 .expect("root subject");
-            let root_key = rsa::RsaPrivateKey::from_pkcs8_der(&fixture("chain_root_key.der"))
+            let root_key = rsa::PrivateKey::from_pkcs8_der(&fixture("chain_root_key.der"))
                 .expect("root key");
             let leaf =
                 x509_cert::certificate::Certificate::from_der(&fixture("chain_aia_leaf.der"))
@@ -1554,7 +1554,7 @@ mod tests {
         opts.pades_level = pdf_core::signatures::PadesLevel::Blt;
         opts.tsa_url = Some("http://tsa.test".to_owned());
         opts.chain_certs = vec![fixture("chain_inter.der"), fixture("chain_root.der")];
-        let inter_key = rsa::RsaPrivateKey::from_pkcs8_der(&fixture("chain_inter_key.der"))
+        let inter_key = rsa::PrivateKey::from_pkcs8_der(&fixture("chain_inter_key.der"))
             .expect("intermediate key parses");
         opts.ltv_ocsps = vec![build_ocsp_signed_by(
             &fixture("chain_inter_leaf.der"),
