@@ -115,3 +115,20 @@ Other findings: QuickJS plus libc shim adds 789,400 B raw (baseline sdk minus sd
 - CMaps (0.78 MB, already gzip) and fonts could be fetched lazily by URL in the viewer; that is a larger API change.
 - No competitor binary was measured; all rival sizes in the docs stay marked ⚠️.
 - Ideas with a possible further brotli win: one shared brotli stream for all fonts (-0.13 MB, inflates 5 MB on first use), dropping DejaVu Sans where unused, deduplicating Liberation Sans/Serif metrics tables.
+
+## Follow-up (same day): one Liberation bundle instead of three
+
+Decision by the maintainer: keep pre-compressed fonts (do not revert `29ad497`), but recover the brotli loss for the common faces; rarely used fonts are to move out of the `.wasm` later (lazy fetch, separate task).
+
+- `scripts/compress-fonts.mjs` now writes `bundles/liberation.br` (all 12 Liberation faces, order Sans, Serif, Mono x Regular, Bold, Italic, BoldItalic) and `bundles/dejavu-sans.br`; the three per-family `.br` files are removed. `font_resolver.rs`: `BUNDLE_LIBERATION` (indices 0..11) + `BUNDLE_DEJAVU`; API and bytes unchanged.
+- Font bytes in isolation (node zlib, q11, lgwin 24): per family 1,889,550; **Liberation in one stream + DejaVu 1,767,941 (shipped)**; all 13 in one stream 1,761,268; raw TTFs brotli q11 1,760,709. At lower brotli qualities, as used for on-the-fly compression, the raw TTFs are larger than the bundles: q9 1,952,613, q6 2,053,959, q5 2,088,014, q4 2,230,812 (which quality jsDelivr/Cloudflare actually use for `.wasm` is **not verified**).
+
+| Build | raw | gzip -9 | brotli -q 11 | vs raw-TTF baseline | vs per-family bundles |
+|---|---|---|---|---|---|
+| viewer | 4,879,171 | 3,476,008 | 3,205,027 | -39.2 % / -21.2 % / +1.6 % | -2.4 % / -3.3 % / -3.6 % |
+| sdk (with JS) | 7,091,621 | 4,340,693 | 3,804,001 | -30.7 % / -17.8 % / +0.6 % | -1.7 % / -2.7 % / -3.0 % |
+| sdk-no-js | 6,302,922 | 4,012,270 | 3,564,487 | -33.3 % / -18.9 % / +0.6 % | -1.9 % / -2.9 % / -3.2 % |
+
+- Cost: the first Liberation lookup inflates ~4.4 MB (was ~1.6 MB for Sans only), and the inflated buffer stays resident. `wasm-render-bench.mjs`, viewer, 3 runs on a loaded machine (load avg 3.5-5.7): first `multipage.pdf` render 100-130 ms (was 82-88 ms with per-family bundles on an idle machine); steady-state medians unchanged within noise (multipage 5-7 ms). Numbers are noisy and should be re-taken on an idle machine before quoting them.
+- Budgets in `scripts/wasm-size-budget.json` re-set to these values +5 %.
+- Tests: `bundled_fonts_match_raw_ttf` now indexes the single Liberation bundle (12 faces) + DejaVu; other resolver tests unchanged.

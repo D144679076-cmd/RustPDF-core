@@ -6,9 +6,9 @@
         {
           "path": "../packages/viewer/pkg/pdf_core_viewer_bg.wasm",
           "budget": {
-            "raw": 5250000,
-            "gzip": 3780000,
-            "brotli": 3490000
+            "raw": 5125000,
+            "gzip": 3650000,
+            "brotli": 3366000
           }
         },
         {
@@ -21,9 +21,9 @@
         {
           "path": "../packages/sdk/pkg/pdf_core_bg.wasm",
           "budget": {
-            "raw": 7575000,
-            "gzip": 4685000,
-            "brotli": 4120000
+            "raw": 7447000,
+            "gzip": 4558000,
+            "brotli": 3995000
           }
         },
         {
@@ -36,9 +36,9 @@
         {
           "path": "pkg/pdf_core_bg.wasm",
           "budget": {
-            "raw": 6745000,
-            "gzip": 4340000,
-            "brotli": 3865000
+            "raw": 6619000,
+            "gzip": 4213000,
+            "brotli": 3743000
           }
         },
         {

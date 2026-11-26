@@ -84,16 +84,16 @@ pub unsafe extern "C" fn pdf_register_font(
 
 // ─── Embedded font data (Liberation + DejaVu) ─────────────────────────────────
 //
-// The faces are embedded as four brotli bundles (one per family, see
-// `scripts/compress-fonts.mjs`) and inflated lazily, once per family, on first use.
-// This cuts the raw .wasm by ~3 MB and its gzip transfer size by ~0.9 MB; the
-// bundles are per family so styles compress against each other. Payload layout
+// The faces are embedded as two brotli bundles (see `scripts/compress-fonts.mjs`):
+// all 12 Liberation faces in one stream, so they compress against each other as well
+// as the raw TTFs do under transfer-level brotli, and DejaVu Sans on its own (only
+// needed as a fallback). Each bundle is inflated lazily, once, on first use. Payload layout
 // before compression: `u32le count | count x u32le length | face bytes ...`.
 
 /// Inflated bundle payload plus the `(start, end)` byte range of each face.
 type InflatedBundle = (Vec<u8>, Vec<(usize, usize)>);
 
-/// One brotli-compressed font family bundle that is inflated at most once.
+/// One brotli-compressed font bundle that is inflated at most once.
 struct FontBundle {
     compressed: &'static [u8],
     cell: OnceLock<Option<InflatedBundle>>,
@@ -158,15 +158,8 @@ impl BundledFace {
     }
 }
 
-static BUNDLE_SANS: FontBundle = FontBundle::new(include_bytes!(
-    "../../assets/fonts/bundles/liberation-sans.br"
-));
-static BUNDLE_SERIF: FontBundle = FontBundle::new(include_bytes!(
-    "../../assets/fonts/bundles/liberation-serif.br"
-));
-static BUNDLE_MONO: FontBundle = FontBundle::new(include_bytes!(
-    "../../assets/fonts/bundles/liberation-mono.br"
-));
+static BUNDLE_LIBERATION: FontBundle =
+    FontBundle::new(include_bytes!("../../assets/fonts/bundles/liberation.br"));
 static BUNDLE_DEJAVU: FontBundle =
     FontBundle::new(include_bytes!("../../assets/fonts/bundles/dejavu-sans.br"));
 
@@ -174,20 +167,20 @@ const fn face(bundle: &'static FontBundle, idx: usize) -> BundledFace {
     BundledFace { bundle, idx }
 }
 
-const LIBERATION_SANS_REGULAR: BundledFace = face(&BUNDLE_SANS, 0);
-const LIBERATION_SANS_BOLD: BundledFace = face(&BUNDLE_SANS, 1);
-const LIBERATION_SANS_ITALIC: BundledFace = face(&BUNDLE_SANS, 2);
-const LIBERATION_SANS_BOLD_ITALIC: BundledFace = face(&BUNDLE_SANS, 3);
+const LIBERATION_SANS_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 0);
+const LIBERATION_SANS_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 1);
+const LIBERATION_SANS_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 2);
+const LIBERATION_SANS_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 3);
 
-const LIBERATION_SERIF_REGULAR: BundledFace = face(&BUNDLE_SERIF, 0);
-const LIBERATION_SERIF_BOLD: BundledFace = face(&BUNDLE_SERIF, 1);
-const LIBERATION_SERIF_ITALIC: BundledFace = face(&BUNDLE_SERIF, 2);
-const LIBERATION_SERIF_BOLD_ITALIC: BundledFace = face(&BUNDLE_SERIF, 3);
+const LIBERATION_SERIF_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 4);
+const LIBERATION_SERIF_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 5);
+const LIBERATION_SERIF_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 6);
+const LIBERATION_SERIF_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 7);
 
-const LIBERATION_MONO_REGULAR: BundledFace = face(&BUNDLE_MONO, 0);
-const LIBERATION_MONO_BOLD: BundledFace = face(&BUNDLE_MONO, 1);
-const LIBERATION_MONO_ITALIC: BundledFace = face(&BUNDLE_MONO, 2);
-const LIBERATION_MONO_BOLD_ITALIC: BundledFace = face(&BUNDLE_MONO, 3);
+const LIBERATION_MONO_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 8);
+const LIBERATION_MONO_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 9);
+const LIBERATION_MONO_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 10);
+const LIBERATION_MONO_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 11);
 
 // Best available fallback for Symbol and ZapfDingbats.
 const DEJAVU_SANS: BundledFace = face(&BUNDLE_DEJAVU, 0);
@@ -552,14 +545,10 @@ mod tests {
     fn bundled_fonts_match_raw_ttf() {
         let styles = ["Regular", "Bold", "Italic", "BoldItalic"];
         let mut faces: Vec<(BundledFace, String)> = Vec::new();
-        for (family, bundle) in [
-            ("Sans", &BUNDLE_SANS),
-            ("Serif", &BUNDLE_SERIF),
-            ("Mono", &BUNDLE_MONO),
-        ] {
+        for (f, family) in ["Sans", "Serif", "Mono"].iter().enumerate() {
             for (i, st) in styles.iter().enumerate() {
                 faces.push((
-                    face(bundle, i),
+                    face(&BUNDLE_LIBERATION, 4 * f + i),
                     format!("liberation/Liberation{family}-{st}"),
                 ));
             }

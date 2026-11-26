@@ -3,9 +3,12 @@
 //
 //   node scripts/compress-fonts.mjs        (from pdf-editor-rust-core/)
 //
-// Each bundle holds one font family (Liberation Sans / Serif / Mono: Regular, Bold,
-// Italic, BoldItalic; DejaVu Sans: Regular) as ONE brotli stream (quality 11, font
-// mode), so the styles of a family compress against each other. Payload layout
+// Two bundles, each ONE brotli stream (quality 11, font mode):
+//   liberation.br  - all 12 Liberation faces, order Sans, Serif, Mono x Regular, Bold,
+//                    Italic, BoldItalic (indices 0..11), so all faces compress against
+//                    each other; this matches brotli of the raw TTFs inside the .wasm
+//                    to within ~7 KB (per-family bundles cost ~121 KB more).
+//   dejavu-sans.br - DejaVu Sans, the Unicode / Symbol fallback, inflated only when used. Payload layout
 // before compression:  u32le count | count x u32le length | face bytes ...
 // Output is deterministic. The raw .ttf files stay in the repository as the licensed
 // source of truth; a unit test asserts each bundle inflates to exactly those files.
@@ -19,9 +22,9 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'fonts');
 const styles = ['Regular', 'Bold', 'Italic', 'BoldItalic'];
 const bundles = {
-  'liberation-sans': styles.map((s) => `liberation/LiberationSans-${s}.ttf`),
-  'liberation-serif': styles.map((s) => `liberation/LiberationSerif-${s}.ttf`),
-  'liberation-mono': styles.map((s) => `liberation/LiberationMono-${s}.ttf`),
+  liberation: ['Sans', 'Serif', 'Mono'].flatMap((f) =>
+    styles.map((s) => `liberation/Liberation${f}-${s}.ttf`),
+  ),
   'dejavu-sans': ['dejavu/DejaVuSans.ttf'],
 };
 mkdirSync(join(root, 'bundles'), { recursive: true });

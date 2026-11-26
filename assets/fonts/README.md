@@ -1,7 +1,7 @@
 # Bundled fonts
 
 Fonts compiled into the crate via `include_bytes!` (see `src/fonts/font_resolver.rs`).
-Liberation and DejaVu are embedded as **brotli bundles** (`bundles/*.br`, one per family, generated
+Liberation and DejaVu are embedded as **brotli bundles** (`bundles/liberation.br` with all 12 Liberation faces in one stream, `bundles/dejavu-sans.br`; generated
 from the `.ttf` files by `scripts/compress-fonts.mjs`, inflated lazily on first use; a unit test
 asserts every bundled face equals its `.ttf`). The raw `.ttf` files stay in the repository as the
 licensed source and are not shipped in the published crate.
