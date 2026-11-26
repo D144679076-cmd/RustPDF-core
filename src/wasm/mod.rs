@@ -1,10 +1,13 @@
 //! WASM bridge — `#[wasm_bindgen]` wrappers for JavaScript integration.
 //!
-//! Enabled by the `wasm-core` Cargo feature.  `wasm-pack build --features wasm`
+//! Enabled by the `wasm-core` (full) or `wasm-viewer` (read-only subset) Cargo feature.  `wasm-pack build --features wasm`
 //! produces the `pkg/` directory with `pdf_core.js` and `pdf_core_bg.wasm`.
 //!
 //! Enable `wasm-render` instead to also include page rendering.
 //! Enable `wasm-viewer` for a read-only build (no editor, writer, forms, or crypto).
+//! The viewer build omits the license-activation functions (they need `crypto`);
+//! every function it exposes is ungated or Free tier, so no license is needed.
+//! Encrypted documents need `crypto` (`parse_with_password`) and are unsupported there.
 
 pub mod document;
 // Editor and writer bindings require the full wasm feature (writer + forms + crypto).
@@ -53,6 +56,7 @@ pub fn init_logging() {
 /// JavaScript — used to validate expiry. Pass `0` to skip expiry checking.
 /// Returns a `JsError` if the key is malformed, the signature is invalid, or
 /// a license has already been activated.
+#[cfg(feature = "crypto")]
 #[wasm_bindgen]
 pub fn activate_license(key: &str, now_unix_secs: f64) -> Result<(), JsError> {
     let license = crate::license::validate_license_key_with_time(key, now_unix_secs as u64)
@@ -64,6 +68,7 @@ pub fn activate_license(key: &str, now_unix_secs: f64) -> Result<(), JsError> {
 ///
 /// Returns `"Free"` if no license has been activated, `"Pro"`, or
 /// `"Enterprise"`.
+#[cfg(feature = "crypto")]
 #[wasm_bindgen]
 pub fn current_license_tier() -> String {
     format!("{:?}", crate::license::current_tier())
@@ -75,6 +80,7 @@ pub fn current_license_tier() -> String {
 ///
 /// `expiry` is a Unix timestamp or `null` for perpetual licenses.
 /// Returns `{"tier":"Free","licensee":"","expiry":null}` if no license is active.
+#[cfg(feature = "crypto")]
 #[wasm_bindgen]
 pub fn current_license_info() -> String {
     match crate::license::active_license() {
@@ -140,6 +146,7 @@ pub(crate) fn check_permission(
     Ok(())
 }
 
+#[cfg(feature = "wasm-core")]
 pub(crate) fn bbox_from_quad_points(qp: &[f64]) -> [f64; 4] {
     let xs: Vec<f64> = qp.iter().step_by(2).copied().collect();
     let ys: Vec<f64> = qp.iter().skip(1).step_by(2).copied().collect();

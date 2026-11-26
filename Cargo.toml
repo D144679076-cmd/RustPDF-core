@@ -132,7 +132,7 @@ wasm-render = ["wasm", "render"]
 # Used by the web editor, which does not expose the JS engine API.
 wasm-no-js = ["wasm-core"]
 wasm-render-no-js = ["wasm-no-js", "render"]
-# Viewer-only WASM build: parse, render, text extract. No editor, writer, forms, or crypto.
+# Viewer-only WASM build: parse, render, text extract (plain search incl.; regex search needs `search`). No editor, writer, forms, or crypto.
 wasm-viewer = ["dep:wasm-bindgen", "dep:js-sys", "dep:console_log", "dep:console_error_panic_hook", "render"]
 # REST API server — Enterprise tier, native only.
 # render is NOT listed here because it requires the core-fonts directory at

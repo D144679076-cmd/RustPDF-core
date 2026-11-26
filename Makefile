@@ -26,6 +26,9 @@ wasm-viewer:
 	  --out-dir ../packages/viewer/pkg \
 	  --out-name pdf_core_viewer \
 	  -- --features wasm-viewer --no-default-features
+	@# wasm-pack writes pkg/.gitignore ("*"), which makes `npm pack` skip the output.
+	@# Git-ignoring is handled by packages/viewer/.gitignore instead.
+	@rm -f ../packages/viewer/pkg/.gitignore
 
 # Full SDK build → packages/sdk/pkg/
 wasm-sdk:

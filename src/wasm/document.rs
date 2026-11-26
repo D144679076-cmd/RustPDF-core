@@ -354,6 +354,7 @@ impl WasmDocument {
     /// (e.g. `"Helvetica-Bold"`) by walking the page's `/Resources/Font` dict.
     ///
     /// Returns `"Helvetica"` as a safe fallback if the key cannot be resolved.
+    #[cfg(feature = "writer")]
     pub fn resolve_font_name(&self, page_index: usize, resource_key: &str) -> String {
         crate::editor::resolve_font_name(&self.doc, page_index, resource_key)
     }
@@ -520,6 +521,7 @@ impl RenderResult {
 #[cfg(feature = "render")]
 impl RenderResult {
     /// Construct from raw render output (used by `WasmEditor::render_page`).
+    #[cfg(feature = "wasm-core")]
     pub(crate) fn new(width: u32, height: u32, data: Vec<u8>) -> Self {
         RenderResult {
             width,
@@ -529,7 +531,7 @@ impl RenderResult {
     }
 
     /// Raw RGBA bytes (native/test access; JS uses `rgba_bytes`).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "wasm-core"))]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.data
     }
