@@ -4,7 +4,8 @@
 /// functions pass the license check. Idempotent — safe to call from every test.
 #[cfg(feature = "crypto")]
 fn ensure_pro_license() {
-    use pdf_core::license::{activate, encode_license_key, validate_license_key, Tier};
+    use pdf_core::license::test_key::encode_license_key;
+    use pdf_core::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Pro, 0, "integration-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license); // ignore error if already activated

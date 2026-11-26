@@ -37,7 +37,7 @@ mod tests {
 
     /// Activate a test Enterprise license so `require()` passes.
     fn activate_test_license() {
-        let key = pdf_core::license::encode_license_key(
+        let key = pdf_core::license::test_key::encode_license_key(
             pdf_core::license::Tier::Enterprise,
             0,
             "Test Suite",
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn sign_and_verify_round_trip() {
         // Activate a test Enterprise license so require() passes.
-        let key = pdf_core::license::encode_license_key(
+        let key = pdf_core::license::test_key::encode_license_key(
             pdf_core::license::Tier::Enterprise,
             0,
             "Test Suite",
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn tampered_pdf_fails_verification() {
-        let key = pdf_core::license::encode_license_key(
+        let key = pdf_core::license::test_key::encode_license_key(
             pdf_core::license::Tier::Enterprise,
             0,
             "Test Suite",

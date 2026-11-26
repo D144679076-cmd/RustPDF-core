@@ -1,52 +1,126 @@
-//! License key generator — NOT included in WASM builds.
-//!
-//! Produces base64url-encoded HMAC-SHA256 signed license keys for pdf-core.
+//! License key generator -- NOT included in WASM builds and NOT part of the
+//! library: it needs the `license-signing` feature and reads the **private**
+//! Ed25519 key from a file or environment variable at run time. The private key
+//! is never compiled into any binary.
 //!
 //! # Usage
 //!
 //! ```text
-//! cargo run --features crypto --bin keygen -- --tier pro --licensee "Acme Corp"
-//! cargo run --features crypto --bin keygen -- --tier enterprise --licensee "Big Corp" --expiry 2027-01-01
-//! cargo run --features crypto --bin keygen -- --tier free --licensee "Trial User"
+//! # one-time: create a key pair (private key file is written with mode 0600)
+//! cargo run --features license-signing --bin keygen -- --generate-keypair --out release.key
+//! #   prints the PUBLIC key; set it as PDF_CORE_LICENSE_PUBKEY when building releases
+//!
+//! # issue keys (private key from --private-key-file or $PDF_CORE_LICENSE_PRIVATE_KEY)
+//! cargo run --features license-signing --bin keygen -- --private-key-file release.key \
+//!     --tier pro --licensee "Acme Corp" --expiry 2027-01-01 --domain app.acme.com --domain '*.acme.io'
+//!
+//! # print the public key of an existing private key file
+//! cargo run --features license-signing --bin keygen -- --private-key-file release.key --print-pubkey
 //! ```
+//!
+//! Private key file format: 64 hex characters (the 32-byte Ed25519 seed).
+
+#[cfg(not(target_arch = "wasm32"))]
+use pdf_core::license::issue::{encode_license_key_with, keypair_from_seed, seed_from_hex, to_hex};
+#[cfg(not(target_arch = "wasm32"))]
+use pdf_core::license::Tier;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn die(msg: &str) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1);
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    let tier_str = flag_value(&args, "--tier").unwrap_or_else(|| {
-        eprintln!("error: --tier <free|pro|enterprise> is required");
-        std::process::exit(1);
-    });
-    let licensee = flag_value(&args, "--licensee").unwrap_or_else(|| {
-        eprintln!("error: --licensee <name> is required");
-        std::process::exit(1);
-    });
-    let expiry_str = flag_value(&args, "--expiry");
+    if args.iter().any(|a| a == "--generate-keypair") {
+        generate_keypair(&args);
+        return;
+    }
 
+    let seed = load_seed(&args);
+    let kp = keypair_from_seed(seed);
+    if args.iter().any(|a| a == "--print-pubkey") {
+        println!("{}", to_hex(kp.pk.as_ref()));
+        return;
+    }
+
+    let tier_str = flag_value(&args, "--tier")
+        .unwrap_or_else(|| die("--tier <free|pro|enterprise> is required"));
+    let licensee =
+        flag_value(&args, "--licensee").unwrap_or_else(|| die("--licensee <name> is required"));
     let tier = match tier_str.to_lowercase().as_str() {
-        "free" => pdf_core::license::Tier::Free,
-        "pro" => pdf_core::license::Tier::Pro,
-        "enterprise" => pdf_core::license::Tier::Enterprise,
-        other => {
-            eprintln!(
-                "error: unknown tier '{}'; use free, pro, or enterprise",
-                other
-            );
-            std::process::exit(1);
-        }
+        "free" => Tier::Free,
+        "pro" => Tier::Pro,
+        "enterprise" => Tier::Enterprise,
+        other => die(&format!(
+            "unknown tier '{other}'; use free, pro, or enterprise"
+        )),
     };
-
-    let expiry_ts: u64 = match expiry_str {
+    let expiry_ts: u64 = match flag_value(&args, "--expiry") {
         None => 0, // perpetual
-        Some(s) => parse_date(&s).unwrap_or_else(|e| {
-            eprintln!("error: {}", e);
-            std::process::exit(1);
+        Some(s) => parse_date(&s).unwrap_or_else(|e| die(&e)),
+    };
+    // --domain may repeat; --domains takes a comma-separated list.
+    let mut domains: Vec<String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--domain")
+        .map(|w| w[1].clone())
+        .collect();
+    if let Some(list) = flag_value(&args, "--domains") {
+        domains.extend(list.split(',').map(|d| d.trim().to_string()));
+    }
+    let refs: Vec<&str> = domains.iter().map(String::as_str).collect();
+
+    match encode_license_key_with(&kp, tier, expiry_ts, &licensee, &refs) {
+        Ok(key) => println!("{key}"),
+        Err(e) => die(&e.to_string()),
+    }
+}
+
+/// Read the private key (hex seed) from `--private-key-file` or the
+/// `PDF_CORE_LICENSE_PRIVATE_KEY` environment variable.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_seed(args: &[String]) -> [u8; 32] {
+    let text = match flag_value(args, "--private-key-file") {
+        Some(path) => std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| die(&format!("cannot read private key file '{path}': {e}"))),
+        None => std::env::var("PDF_CORE_LICENSE_PRIVATE_KEY").unwrap_or_else(|_| {
+            die("private key required: pass --private-key-file <path> or set PDF_CORE_LICENSE_PRIVATE_KEY")
         }),
     };
+    seed_from_hex(&text).unwrap_or_else(|e| die(&e.to_string()))
+}
 
-    let key = pdf_core::license::encode_license_key(tier, expiry_ts, &licensee);
-    println!("{}", key);
+/// `--generate-keypair --out <file>`: write a fresh private key (mode 0600,
+/// refuses to overwrite) and print the public key.
+#[cfg(not(target_arch = "wasm32"))]
+fn generate_keypair(args: &[String]) {
+    use std::io::Write;
+    let out = flag_value(args, "--out")
+        .unwrap_or_else(|| die("--generate-keypair needs --out <private-key-file>"));
+    let mut seed = [0u8; 32];
+    if getrandom::getrandom(&mut seed).is_err() {
+        die("cannot read OS randomness");
+    }
+    let kp = keypair_from_seed(seed);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(&out)
+        .unwrap_or_else(|e| die(&format!("cannot create '{out}' (must not exist): {e}")));
+    if writeln!(f, "{}", to_hex(&seed)).is_err() {
+        die("cannot write private key file");
+    }
+    eprintln!("private key written to {out} (keep it secret, never commit it)");
+    println!("{}", to_hex(kp.pk.as_ref()));
 }
 
 /// Parse `YYYY-MM-DD` into a Unix timestamp (midnight UTC).

@@ -1,4 +1,4 @@
-.PHONY: wasm wasm-no-render wasm-render-no-js wasm-viewer wasm-sdk wasm-sdk-no-js check-size
+.PHONY: wasm wasm-no-render wasm-render-no-js wasm-viewer wasm-sdk wasm-sdk-no-js check-size check-license-artifact
 
 WASM_PACK := $(shell which wasm-pack 2>/dev/null || echo ~/.cargo/bin/wasm-pack)
 
@@ -56,3 +56,8 @@ check-size:
 	  brotli --quality=11 ../packages/viewer/pkg/pdf_core_viewer_bg.wasm -c | wc -c; \
 	  brotli --quality=11 ../packages/sdk/pkg/pdf_core_bg.wasm -c | wc -c; \
 	} || echo "(brotli not installed — skipping compressed size check)"
+
+# G7: assert the built WASM embeds only the license PUBLIC key (and that the crate
+# package ships no private key). Run after `make wasm-sdk-no-js`.
+check-license-artifact:
+	node scripts/check-license-artifact.mjs pkg/pdf_core_bg.wasm --package-list

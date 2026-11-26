@@ -86,9 +86,67 @@ pub enum PdfError {
         /// The name of the feature that requires a higher tier.
         feature: &'static str,
     },
+
+    /// A license key was rejected during validation or activation.
+    ///
+    /// The rendered message starts with a stable `[license:<code>]` token (see
+    /// [`LicenseErrorKind::code`]) that the JS SDK maps to typed errors.
+    #[error("[license:{}] {message}", kind.code())]
+    License {
+        /// Machine-readable rejection reason.
+        kind: LicenseErrorKind,
+        /// Byte offset into the decoded key where the problem was found
+        /// (0 when the problem is not tied to a position).
+        offset: usize,
+        /// Human-readable description.
+        message: String,
+    },
+}
+
+/// Why a license key was rejected. Each variant has a stable [`code`](Self::code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LicenseErrorKind {
+    /// Not base64url, truncated, or structurally invalid.
+    Malformed,
+    /// A pre-Ed25519 (v1, HMAC) key; no longer accepted.
+    V1Format,
+    /// The Ed25519 signature does not verify against the embedded public key.
+    BadSignature,
+    /// The key's expiry timestamp is in the past.
+    Expired,
+    /// The key is domain-locked and the current host is not in its list.
+    WrongDomain,
+    /// The key is domain-locked but the host name could not be determined.
+    DomainUnavailable,
+    /// A license is already active in this process.
+    AlreadyActivated,
+}
+
+impl LicenseErrorKind {
+    /// Stable machine-readable code used in error messages and by the JS SDK.
+    pub fn code(self) -> &'static str {
+        match self {
+            LicenseErrorKind::Malformed => "malformed",
+            LicenseErrorKind::V1Format => "v1_format",
+            LicenseErrorKind::BadSignature => "bad_signature",
+            LicenseErrorKind::Expired => "expired",
+            LicenseErrorKind::WrongDomain => "wrong_domain",
+            LicenseErrorKind::DomainUnavailable => "domain_unavailable",
+            LicenseErrorKind::AlreadyActivated => "already_activated",
+        }
+    }
 }
 
 impl PdfError {
+    /// Create a license-rejection error.
+    pub fn license(kind: LicenseErrorKind, offset: usize, message: impl Into<String>) -> Self {
+        PdfError::License {
+            kind,
+            offset,
+            message: message.into(),
+        }
+    }
+
     /// Create a lexer error at the given offset with a descriptive message.
     pub fn lexer(offset: usize, message: impl Into<String>) -> Self {
         PdfError::LexerError {

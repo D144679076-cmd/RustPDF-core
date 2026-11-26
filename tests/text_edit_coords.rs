@@ -33,7 +33,8 @@ fn page_of(doc: &PdfDocument, i: usize) -> Page {
 /// Activate a Pro license once (redaction is gated); idempotent.
 #[cfg(feature = "crypto")]
 fn ensure_pro_license() {
-    use pdf_core::license::{activate, encode_license_key, validate_license_key, Tier};
+    use pdf_core::license::test_key::encode_license_key;
+    use pdf_core::license::{activate, validate_license_key, Tier};
     let key = encode_license_key(Tier::Pro, 0, "text-edit-coords-test");
     let license = validate_license_key(&key).expect("test key must be valid");
     let _ = activate(license);

@@ -1212,7 +1212,7 @@ mod tests {
     /// Valid Enterprise key for REST tests (validated offline by the license
     /// module; test builds never need a real secret).
     fn enterprise_key() -> String {
-        use crate::license::{encode_license_key, Tier};
+        use crate::license::{test_key::encode_license_key, Tier};
         encode_license_key(Tier::Enterprise, 0, "server-test")
     }
 

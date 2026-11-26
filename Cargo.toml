@@ -16,9 +16,13 @@ categories = ["parser-implementations", "encoding", "wasm", "text-processing"]
 # prebuilt wasm `pkg/` are excluded to stay well under the 10 MB crates.io cap.
 include = [
     "/src/**",
+    # TEST signing key (private half of the dev/CI keypair): never published.
+    "!/src/license/test_key.rs",
     "/assets/**",
     "/resources/cmaps/**",
     "/build.rs",
+    # The committed TEST private key lives under tests/fixtures/license/ and is
+    # intentionally NOT published (the glob below only matches top-level files).
     "/Cargo.toml",
     "/LICENSE",
     "/README.md",
@@ -53,7 +57,10 @@ md-5 = { version = "0.10", optional = true }
 sha2 = { version = "0.10", optional = true }
 aes = { version = "0.8", optional = true }
 cbc = { version = "0.1", optional = true }
-hmac = { version = "0.12", optional = true }
+# Ed25519 license-key verification. Pure Rust, zero dependencies with default
+# features off, no_std/WASM-safe. Verification is compiled into every build;
+# signing code is only reachable from the `license-signing` feature (keygen).
+ed25519-compact = { version = "2", default-features = false }
 base64 = { version = "0.21", optional = true }
 rsa = { version = "0.9", optional = true, features = ["sha2"] }
 sha1 = { version = "0.11", optional = true }
@@ -97,7 +104,15 @@ uniffi = { version = "0.25", optional = true }
 
 
 [features]
-crypto = ["dep:md-5", "dep:sha2", "dep:aes", "dep:cbc", "dep:hmac", "dep:base64", "dep:getrandom"]
+# Signing helpers for license keys (keygen binary, test harnesses). NEVER enable
+# in a shipped library/WASM build: it only adds the signing *code*, no key, but
+# keeps the surface area out of customer binaries.
+license-signing = ["crypto"]
+# Test-only: also exposes the committed TEST Ed25519 private key
+# (tests/fixtures/license/test-ed25519.key). Enabled for `cargo test` through the
+# self dev-dependency below; never enable in a release build.
+license-test-key = ["license-signing"]
+crypto = ["dep:md-5", "dep:sha2", "dep:aes", "dep:cbc", "dep:base64", "dep:getrandom"]
 render = ["dep:tiny-skia", "dep:fontdue", "dep:rustybuzz", "dep:zune-jpeg", "cmaps"]
 writer = []
 # Tagged PDF writer + PDF/UA generation (ISO 14289). Depends on `writer`.
@@ -146,7 +161,7 @@ path = "src/bin/pdf_inspect.rs"
 [[bin]]
 name = "keygen"
 path = "src/bin/keygen.rs"
-required-features = ["crypto"]
+required-features = ["license-signing"]
 
 [[bin]]
 name = "pdf-server"
@@ -154,6 +169,9 @@ path = "src/bin/pdf_server.rs"
 required-features = ["server"]
 
 [dev-dependencies]
+# Self dev-dependency: turns on the test-only license signing key for `cargo test`
+# (unit + integration tests). Stripped from the published manifest (path-only).
+pdf-core = { path = ".", features = ["license-test-key"] }
 pretty_assertions = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

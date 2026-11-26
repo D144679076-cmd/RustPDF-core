@@ -212,7 +212,8 @@ mod wasm_tests {
     /// Activate an Enterprise license once for the process so the gated
     /// encryption path passes. Idempotent.
     fn ensure_enterprise_license() {
-        use pdf_core::license::{activate, encode_license_key, validate_license_key, Tier};
+        use pdf_core::license::test_key::encode_license_key;
+        use pdf_core::license::{activate, validate_license_key, Tier};
         let key = encode_license_key(Tier::Enterprise, 0, "integration-test");
         let _ = activate(validate_license_key(&key).expect("test key must be valid"));
     }
