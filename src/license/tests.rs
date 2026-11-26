@@ -311,8 +311,37 @@ fn already_activated_has_distinct_kind() {
 #[test]
 fn require_free_tier_blocks_pro_feature() {
     assert!(Tier::Free < Tier::Pro);
-    let r: Result<()> = Err(PdfError::LicenseRequired { feature: "f" });
-    assert!(matches!(r, Err(PdfError::LicenseRequired { feature: "f" })));
+    let r = check_tier(Tier::Free, Tier::Pro, "f");
+    assert!(matches!(
+        r,
+        Err(PdfError::LicenseRequired {
+            feature: "f",
+            required: "Pro"
+        })
+    ));
+}
+
+#[test]
+fn license_required_message_names_pro_tier() {
+    let e = check_tier(Tier::Free, Tier::Pro, "merge").unwrap_err();
+    assert_eq!(e.to_string(), "feature 'merge' requires a Pro license");
+}
+
+#[test]
+fn license_required_message_names_enterprise_tier() {
+    // A Pro key is not enough for an Enterprise feature.
+    let e = check_tier(Tier::Pro, Tier::Enterprise, "encryption").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "feature 'encryption' requires an Enterprise license"
+    );
+}
+
+#[test]
+fn check_tier_allows_equal_or_higher_tier() {
+    assert!(check_tier(Tier::Pro, Tier::Pro, "x").is_ok());
+    assert!(check_tier(Tier::Enterprise, Tier::Pro, "x").is_ok());
+    assert!(check_tier(Tier::Free, Tier::Free, "x").is_ok());
 }
 
 #[test]

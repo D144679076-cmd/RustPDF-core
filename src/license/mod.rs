@@ -86,6 +86,17 @@ pub enum Tier {
     Enterprise = 2,
 }
 
+impl Tier {
+    /// Display name of the tier as used in error messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Tier::Free => "Free",
+            Tier::Pro => "Pro",
+            Tier::Enterprise => "Enterprise",
+        }
+    }
+}
+
 /// A decoded and validated license.
 #[derive(Debug, Clone)]
 pub struct License {
@@ -267,8 +278,8 @@ fn verify_key(
 
 /// Return `Ok(())` if the current tier is at least `min_tier`.
 ///
-/// Returns `Err(PdfError::LicenseRequired)` with `feature` as the feature
-/// name so callers can surface a clear upgrade message.
+/// Returns `Err(PdfError::LicenseRequired)` carrying `feature` and the required
+/// tier so callers can surface a clear upgrade message.
 ///
 /// In test builds the check is bypassed so existing unit tests do not need to
 /// activate a license. License-enforcement behaviour is covered by the
@@ -283,10 +294,19 @@ pub fn require(min_tier: Tier, feature: &'static str) -> Result<()> {
         return Ok(());
     }
     #[cfg(not(test))]
-    if current_tier() >= min_tier {
+    check_tier(current_tier(), min_tier, feature)
+}
+
+/// Pure tier comparison behind [`require`]: `Ok(())` when `current >= min_tier`,
+/// otherwise `LicenseRequired` naming `min_tier` as the tier needed.
+fn check_tier(current: Tier, min_tier: Tier, feature: &'static str) -> Result<()> {
+    if current >= min_tier {
         Ok(())
     } else {
-        Err(PdfError::LicenseRequired { feature })
+        Err(PdfError::LicenseRequired {
+            feature,
+            required: min_tier.name(),
+        })
     }
 }
 

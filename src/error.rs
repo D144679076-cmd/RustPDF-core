@@ -80,11 +80,20 @@ pub enum PdfError {
         message: String,
     },
 
-    /// A Pro or Enterprise license is required to use this feature.
-    #[error("feature '{feature}' requires a Pro or Enterprise license")]
+    /// A higher license tier is required to use this feature.
+    ///
+    /// The message names the lowest tier that unlocks the feature, for example
+    /// `feature 'merge' requires a Pro license` or
+    /// `feature 'encryption' requires an Enterprise license`.
+    #[error(
+        "feature '{feature}' requires {} {required} license",
+        indefinite_article(required)
+    )]
     LicenseRequired {
         /// The name of the feature that requires a higher tier.
         feature: &'static str,
+        /// Name of the lowest tier that unlocks the feature (`"Pro"` or `"Enterprise"`).
+        required: &'static str,
     },
 
     /// A license key was rejected during validation or activation.
@@ -207,3 +216,11 @@ impl PdfError {
 
 /// Convenience alias used throughout the crate.
 pub type Result<T> = std::result::Result<T, PdfError>;
+
+/// `"an"` before a vowel sound, otherwise `"a"` (used in license-tier messages).
+fn indefinite_article(word: &str) -> &'static str {
+    match word.chars().next() {
+        Some('A' | 'E' | 'I' | 'O' | 'U' | 'a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
