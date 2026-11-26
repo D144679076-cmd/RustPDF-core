@@ -29,6 +29,7 @@ pub mod fetch;
 pub mod options_json;
 pub mod pades;
 pub mod revocation;
+pub(crate) mod rsa_ops;
 pub mod signer;
 pub mod trust;
 pub mod tsp;

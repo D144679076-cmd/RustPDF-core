@@ -16,6 +16,7 @@
 //! (`cA=TRUE`, `pathLenConstraint`) and KeyUsage (`keyCertSign` on issuers,
 //! `digitalSignature`/`nonRepudiation` on the signer) per RFC 5280 §6.1.4.
 
+use super::rsa_ops::{verify_pkcs1v15, HashAlg, RsaVerifyError};
 use super::trust::TrustStore;
 use crate::error::{PdfError, Result};
 use x509_cert::certificate::Certificate;
@@ -109,28 +110,20 @@ fn verify_link(subject: &Certificate, issuer: &Certificate) -> Result<()> {
         .to_der()
         .map_err(|e| PdfError::write_error(format!("SPKI encode: {e}")))?;
 
-    use rsa::pkcs1v15::VerifyingKey;
-    use rsa::pkcs8::DecodePublicKey;
-    use rsa::signature::Verifier;
-    let pub_key = rsa::RsaPublicKey::from_public_key_der(&spki_der)
-        .map_err(|e| PdfError::write_error(format!("RSA public key: {e}")))?;
-    let signature =
-        rsa::pkcs1v15::Signature::try_from(subject.signature.as_bytes().ok_or_else(|| {
-            PdfError::write_error("certificate signature BIT STRING is not byte-aligned")
-        })?)
-        .map_err(|e| PdfError::write_error(format!("RSA signature parse: {e}")))?;
-    let result = match digest {
-        CertDigest::Sha256 => {
-            VerifyingKey::<sha2::Sha256>::new(pub_key).verify(&tbs_der, &signature)
-        }
-        CertDigest::Sha384 => {
-            VerifyingKey::<sha2::Sha384>::new(pub_key).verify(&tbs_der, &signature)
-        }
-        CertDigest::Sha512 => {
-            VerifyingKey::<sha2::Sha512>::new(pub_key).verify(&tbs_der, &signature)
-        }
+    let sig_bytes = subject.signature.as_bytes().ok_or_else(|| {
+        PdfError::write_error("certificate signature BIT STRING is not byte-aligned")
+    })?;
+    let hash = match digest {
+        CertDigest::Sha256 => HashAlg::Sha256,
+        CertDigest::Sha384 => HashAlg::Sha384,
+        CertDigest::Sha512 => HashAlg::Sha512,
     };
-    result.map_err(|e| PdfError::write_error(format!("chain link RSA verify failed: {e}")))
+    verify_pkcs1v15(&spki_der, &tbs_der, hash, sig_bytes).map_err(|e| match e {
+        RsaVerifyError::Mismatch(m) => {
+            PdfError::write_error(format!("chain link RSA verify failed: {m}"))
+        }
+        other => PdfError::write_error(other.to_string()),
+    })
 }
 
 /// Check the validity window of one certificate against `now_unix` (seconds).

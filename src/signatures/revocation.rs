@@ -11,6 +11,7 @@
 //! SHA-1 is accepted for `CertID` hashes (RFC 6960 §4.1.1 mandates SHA-1 for
 //! the standard algorithm) but rejected for *signature* algorithms.
 
+use super::rsa_ops::{verify_pkcs1v15, HashAlg};
 use crate::error::{PdfError, Result};
 use x509_cert::crl::CertificateList;
 use x509_cert::der::Decode;
@@ -152,35 +153,20 @@ fn verify_crl_signature(list: &CertificateList, pool: &[&[u8]]) -> Result<bool> 
             .subject_public_key_info
             .to_der()
             .map_err(|e| PdfError::write_error(format!("SPKI encode: {e}")))?;
-        use rsa::pkcs8::DecodePublicKey;
-        let Ok(pub_key) = rsa::RsaPublicKey::from_public_key_der(&spki_der) else {
-            continue;
-        };
         let Some(sig_bytes) = list.signature.as_bytes() else {
             return Ok(false);
         };
-        let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig_bytes) else {
-            continue;
-        };
-        use rsa::pkcs1v15::VerifyingKey;
-        use rsa::signature::Verifier;
-        let verified = match digest_oid.as_str() {
-            "1.2.840.113549.1.1.11" => {
-                VerifyingKey::<sha2::Sha256>::new(pub_key).verify(&tbs_der, &sig)
-            }
-            "1.2.840.113549.1.1.12" => {
-                VerifyingKey::<sha2::Sha384>::new(pub_key).verify(&tbs_der, &sig)
-            }
-            "1.2.840.113549.1.1.13" => {
-                VerifyingKey::<sha2::Sha512>::new(pub_key).verify(&tbs_der, &sig)
-            }
+        let hash = match digest_oid.as_str() {
+            "1.2.840.113549.1.1.11" => HashAlg::Sha256,
+            "1.2.840.113549.1.1.12" => HashAlg::Sha384,
+            "1.2.840.113549.1.1.13" => HashAlg::Sha512,
             "1.2.840.113549.1.1.5" => {
                 log::debug!("CRL signed with deprecated SHA-1 — rejected");
                 continue;
             }
             _ => continue,
         };
-        if verified.is_ok() {
+        if verify_pkcs1v15(&spki_der, &tbs_der, hash, sig_bytes).is_ok() {
             return Ok(true);
         }
     }
@@ -455,32 +441,17 @@ pub fn verify_ocsp_signature(basic_der: &[u8], pool: &[&[u8]]) -> Result<bool> {
             Ok(d) => d,
             Err(_) => continue,
         };
-        use rsa::pkcs8::DecodePublicKey;
-        let Ok(pub_key) = rsa::RsaPublicKey::from_public_key_der(&spki_der) else {
-            continue;
-        };
-        let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig_bits) else {
-            continue;
-        };
-        use rsa::pkcs1v15::VerifyingKey;
-        use rsa::signature::Verifier;
-        let verified = match oid_str.as_str() {
-            "1.2.840.113549.1.1.11" => {
-                VerifyingKey::<sha2::Sha256>::new(pub_key).verify(rd_tlv, &sig)
-            }
-            "1.2.840.113549.1.1.12" => {
-                VerifyingKey::<sha2::Sha384>::new(pub_key).verify(rd_tlv, &sig)
-            }
-            "1.2.840.113549.1.1.13" => {
-                VerifyingKey::<sha2::Sha512>::new(pub_key).verify(rd_tlv, &sig)
-            }
+        let hash = match oid_str.as_str() {
+            "1.2.840.113549.1.1.11" => HashAlg::Sha256,
+            "1.2.840.113549.1.1.12" => HashAlg::Sha384,
+            "1.2.840.113549.1.1.13" => HashAlg::Sha512,
             "1.2.840.113549.1.1.5" => {
                 log::debug!("OCSP response signed with deprecated SHA-1 — rejected");
                 continue;
             }
             _ => continue,
         };
-        if verified.is_ok() {
+        if verify_pkcs1v15(&spki_der, rd_tlv, hash, sig_bits).is_ok() {
             return Ok(true);
         }
     }
@@ -748,28 +719,13 @@ pub fn verify_timestamp_token(token_der: &[u8]) -> Result<Option<(String, bool)>
         else {
             continue;
         };
-        use rsa::pkcs8::DecodePublicKey;
-        let Ok(pub_key) = rsa::RsaPublicKey::from_public_key_der(&spki_der) else {
-            continue;
-        };
-        let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig_val) else {
-            continue;
-        };
-        use rsa::pkcs1v15::VerifyingKey;
-        use rsa::signature::Verifier;
-        let verified = match sig_alg.as_str() {
-            "1.2.840.113549.1.1.11" => {
-                VerifyingKey::<Sha256>::new(pub_key).verify(&signed_attrs_set, &sig)
-            }
-            "1.2.840.113549.1.1.12" => {
-                VerifyingKey::<Sha384>::new(pub_key).verify(&signed_attrs_set, &sig)
-            }
-            "1.2.840.113549.1.1.13" => {
-                VerifyingKey::<Sha512>::new(pub_key).verify(&signed_attrs_set, &sig)
-            }
+        let hash = match sig_alg.as_str() {
+            "1.2.840.113549.1.1.11" => HashAlg::Sha256,
+            "1.2.840.113549.1.1.12" => HashAlg::Sha384,
+            "1.2.840.113549.1.1.13" => HashAlg::Sha512,
             _ => continue,
         };
-        if verified.is_ok() {
+        if verify_pkcs1v15(&spki_der, &signed_attrs_set, hash, sig_val).is_ok() {
             // genTime out of the TSTInfo (reuse the envelope walk via the
             // token ContentInfo we already hold).
             let gen = timestamp_gen_time_for_tst(tst_der)?;

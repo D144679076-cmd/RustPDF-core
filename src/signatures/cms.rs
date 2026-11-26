@@ -310,11 +310,6 @@ pub fn build_cms_signed_data_with_content_ts(
     timestamp_token: Option<&[u8]>,
     content_timestamp: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    // 1. Parse the PKCS#8 RSA private key.
-    use rsa::pkcs8::DecodePrivateKey;
-    let private_key = rsa::RsaPrivateKey::from_pkcs8_der(private_key_der)
-        .map_err(|e| PdfError::write_error(format!("invalid private key: {e}")))?;
-
     // 2. Parse the certificate to extract issuer Name DER and serial number.
     use x509_cert::der::{Decode, Encode};
     let cert = x509_cert::Certificate::from_der(cert_der)
@@ -373,13 +368,7 @@ pub fn build_cms_signed_data_with_content_ts(
     let signed_attrs_set = der_set(&attrs);
 
     // 5. Sign with RSA PKCS#1v15-SHA256 (deterministic).
-    use rsa::pkcs1v15::SigningKey;
-    use rsa::signature::Signer;
-    use sha2::Sha256;
-    let signing_key = SigningKey::<Sha256>::new(private_key);
-    let sig_obj = signing_key.sign(&signed_attrs_set);
-    use rsa::signature::SignatureEncoding;
-    let sig_bytes = sig_obj.to_bytes().to_vec();
+    let sig_bytes = super::rsa_ops::sign_pkcs1v15_sha256(private_key_der, &signed_attrs_set)?;
 
     // 6. Build IssuerAndSerialNumber.
     let iss_and_serial = {

@@ -4,6 +4,7 @@
 //! signed byte ranges from `/ByteRange`, hashes them with SHA-256, and
 //! verifies the embedded PKCS#7 CMS `SignedData` structure.
 
+use super::rsa_ops::{verify_pkcs1v15, HashAlg};
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
 use x509_cert::der::{Decode, Encode};
@@ -772,32 +773,16 @@ fn verify_cms_signed_data(
         .to_der()
         .map_err(|e| PdfError::write_error(format!("SPKI encode: {e}")))?;
 
-    use rsa::pkcs8::DecodePublicKey;
-    let pub_key = rsa::RsaPublicKey::from_public_key_der(&spki_der)
-        .map_err(|e| PdfError::write_error(format!("RSA public key: {e}")))?;
-
-    use rsa::pkcs1v15::VerifyingKey;
-    use rsa::signature::Verifier;
-    let sig = rsa::pkcs1v15::Signature::try_from(parsed.signer.signature)
-        .map_err(|e| PdfError::write_error(format!("RSA signature parse: {e}")))?;
     let sig_alg = sig_alg.to_vec();
     let digest_alg = parsed.signer.digest_algorithm.to_vec();
-    match (sig_alg.as_slice(), digest_alg.as_slice()) {
-        (OID_SHA384WITH_RSA, _) | (_, super::cms::OID_SHA384) => {
-            VerifyingKey::<sha2::Sha384>::new(pub_key)
-                .verify(&signed_attrs_set, &sig)
-                .map_err(|e| PdfError::write_error(format!("RSA verify failed: {e}")))
-        }
-        (OID_SHA512WITH_RSA, _) | (_, super::cms::OID_SHA512) => {
-            VerifyingKey::<sha2::Sha512>::new(pub_key)
-                .verify(&signed_attrs_set, &sig)
-                .map_err(|e| PdfError::write_error(format!("RSA verify failed: {e}")))
-        }
+    let hash = match (sig_alg.as_slice(), digest_alg.as_slice()) {
+        (OID_SHA384WITH_RSA, _) | (_, super::cms::OID_SHA384) => HashAlg::Sha384,
+        (OID_SHA512WITH_RSA, _) | (_, super::cms::OID_SHA512) => HashAlg::Sha512,
         // rsaEncryption or sha256WithRSA → SHA-256 (the default digest here).
-        _ => VerifyingKey::<sha2::Sha256>::new(pub_key)
-            .verify(&signed_attrs_set, &sig)
-            .map_err(|e| PdfError::write_error(format!("RSA verify failed: {e}"))),
-    }?;
+        _ => HashAlg::Sha256,
+    };
+    verify_pkcs1v15(&spki_der, &signed_attrs_set, hash, parsed.signer.signature)
+        .map_err(|e| PdfError::write_error(e.to_string()))?;
 
     // RFC 3161 timestamp token: surface genTime, plus an offline integrity
     // check of the token's own CMS signature (TSA cert embedded in the token).
