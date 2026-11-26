@@ -149,9 +149,11 @@ ffi = ["search"]
 # Enterprise tier. Native only.
 mobile = ["ffi", "dep:uniffi", "search"]
 # WASM bridge payload: the cfg-gated #[wasm_bindgen] module (writer + forms +
-# crypto + search). Never enable alone — pick `wasm`, `wasm-no-js` or
+# crypto + search + signatures + trust-roots: PAdES sign/verify in the browser,
+# E1-3; trust-roots costs ~0.26 MB raw / ~0.13 MB brotli, see
+# docs/guide/wasm-bundle-size.md). Never enable alone — pick `wasm`, `wasm-no-js` or
 # `wasm-render-no-js` on top.
-wasm-core = ["dep:wasm-bindgen", "dep:js-sys", "dep:console_log", "dep:console_error_panic_hook", "writer", "forms", "crypto", "search"]
+wasm-core = ["dep:wasm-bindgen", "dep:js-sys", "dep:console_log", "dep:console_error_panic_hook", "writer", "forms", "crypto", "search", "signatures", "trust-roots"]
 # Full WASM bridge (incl. the JS engine — QuickJS C layer needs a C sysroot
 # such as wasi-sdk when building for wasm32-unknown-unknown).
 wasm = ["wasm-core", "js-actions"]

@@ -1,5 +1,5 @@
 {
-  "_comment": "Budgets = measured size +5% (gzip -9 / brotli q11 via node zlib), set 2026-11-26 from the measured values in .doc/wasm-bundle-size-2026-11-26.md. Raise only with a measured reason.",
+  "_comment": "Budgets = measured size +5% (gzip -9 / brotli q11 via node zlib), set 2026-11-26 from the measured values in .doc/wasm-bundle-size-2026-11-26.md. Raise only with a measured reason. sdk + sdk-no-js raised 2026-11-27 for the `signatures` + `trust-roots` features now in wasm-core (E1-3).",
   "builds": {
     "viewer": {
       "files": [
@@ -21,9 +21,9 @@
         {
           "path": "../packages/sdk/pkg/pdf_core_bg.wasm",
           "budget": {
-            "raw": 7447000,
-            "gzip": 4558000,
-            "brotli": 3995000
+            "raw": 8432000,
+            "gzip": 4975000,
+            "brotli": 4306000
           }
         },
         {
@@ -36,9 +36,9 @@
         {
           "path": "pkg/pdf_core_bg.wasm",
           "budget": {
-            "raw": 6619000,
-            "gzip": 4213000,
-            "brotli": 3743000
+            "raw": 7599000,
+            "gzip": 4627000,
+            "brotli": 4052000
           }
         },
         {
