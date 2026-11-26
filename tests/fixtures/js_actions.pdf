@@ -1,0 +1,50 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (calc) /V () /Rect [10 10 190 40] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /F 5 0 R >> >>
+endobj
+5 0 obj
+<< /S /JavaScript /JS (var out = [];
+out.push\(\(0.1 + 0.2\).toString\(\)\);
+out.push\(\(1e21\).toString\(\)\);
+out.push\(\(123.456\).toFixed\(2\)\);
+out.push\(\(1234.5678\).toExponential\(3\)\);
+out.push\(\(0.000001234\).toPrecision\(3\)\);
+out.push\(\(255\).toString\(16\)\);
+out.push\(String\(parseFloat\("3.14159e2"\)\)\);
+out.push\(String\(Math.sqrt\(2\)\)\);
+out.push\(String\(Math.pow\(2, 0.5\) === Math.SQRT2\)\);
+out.push\(Math.sin\(Math.PI / 2\).toFixed\(6\)\);
+out.push\(Math.atan2\(1, 1\).toFixed\(6\)\);
+out.push\(String\(5e-324\)\);
+out.push\(String\(-0.5e-7\)\);
+var d = new Date\(Date.UTC\(2024, 1, 29, 12, 34, 56\)\);
+out.push\(d.toISOString\(\)\);
+out.push\(String\(typeof new Date\(\).getFullYear\(\)\)\);
+var big = []; for \(var i = 0; i < 20000; i++\) big.push\("s" + i\);
+out.push\(String\(big.join\(""\).length\)\);
+out.push\(JSON.stringify\({a: [1, 2.5, "x"], b: null}\)\);
+event.value = out.join\("|"\);
+app.alert\("done:" + out.length\);) >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000111 00000 n 
+0000000168 00000 n 
+0000000255 00000 n 
+0000000405 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1388
+%%EOF

@@ -107,7 +107,7 @@ signatures = ["dep:rsa", "dep:x509-cert", "dep:sha1", "crypto", "writer"]
 # Bundled Mozilla root-program trust anchors (curl cacert.pem snapshot,
 # MPL-2.0, ~200 KB) for RFC 5280 path validation. Implies `signatures`.
 trust-roots = ["signatures"]
-js-actions = ["dep:rquickjs"]
+js-actions = ["dep:rquickjs", "dep:js-sys", "dep:wasm-bindgen"]
 search = ["dep:regex"]
 # Bundled Adobe predefined CID CMaps (~780 KB gzipped blobs). Included by
 # `render` and `wasm-viewer`; off for wasm-core to keep binary size down.

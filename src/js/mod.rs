@@ -10,6 +10,7 @@
 
 pub mod actions;
 pub mod engine;
+mod libc_shim;
 pub mod pdf_api;
 
 pub use actions::dispatch_doc_event;
