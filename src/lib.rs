@@ -13,6 +13,12 @@
 //! - [`error`] — Shared error types used across the crate.
 #![cfg_attr(feature = "mobile", allow(unpredictable_function_pointer_comparisons))]
 
+// The crate README doubles as the crates.io page: compile its Rust examples as
+// doctests so they cannot drift from the real API.
+#[cfg(all(doctest, feature = "render", feature = "writer", feature = "search"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod compliance;
 pub mod content;
 #[cfg(feature = "crypto")]

@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 - **BREAKING: the product is now Recto and the crate is `rectopdf` (was `pdf-core`).** Never published under the old name, so there is no compatibility shim. The library is `rectopdf` (`use rectopdf::...`), the uniffi namespace and UDL file are `rectopdf`/`rectopdf.udl`, and the wasm-pack outputs are `rectopdf.js`/`rectopdf_bg.wasm` (SDK) and `rectopdf_viewer.js`/`rectopdf_viewer_bg.wasm` (viewer). Environment variables are renamed `PDF_CORE_*` -> `RECTOPDF_*` (`RECTOPDF_LICENSE_PRIVATE_KEY`, `RECTOPDF_REQUIRE_RELEASE_KEY`, `RECTOPDF_LICENSE`). The trial watermark now reads "UNLICENSED - Recto trial" and log lines are prefixed `[recto]`. The license key format (`PDL\x02` magic) and the `[license:<kind>]` error tokens are unchanged, so already-issued keys keep working. The `keygen`, `pdf-inspect` and `pdf-server` binaries keep their names.
 
+### Fixed
+- `PdfError::LicenseRequired` now carries `required` (the tier name) and its message names the tier the feature actually needs (`requires a Pro license` / `requires an Enterprise license`) instead of always saying "Pro or Enterprise".
+- The crate README quick start now uses the real public API and is compiled as a doctest (`cargo test --doc` with `render,writer,search`).
+- Corrected stale comments: `keygen` no longer mentions a non-existent `PDF_CORE_LICENSE_PUBKEY`, and `PdfEditor::save_new` documents that it re-encrypts with the source handler.
+
 ### Added
 - **PDF signing and verification in the browser WASM builds (E1-3).** `wasm-core` (so `wasm`, `wasm-no-js`, `wasm-render`, `wasm-render-no-js`, i.e. `make wasm-sdk` / `wasm-sdk-no-js`) now enables `signatures` and `trust-roots`; `sign_pdf_with_options*`, `verify_signatures*` and the transport-injected LTV variants are present in the published SDK package. `wasm-viewer` is unchanged. Size cost on the full SDK: +0.94 MB raw / +0.30 MB brotli (the Mozilla root store is ~0.26 MB raw / ~0.13 MB brotli of that); budgets in `scripts/wasm-size-budget.json` raised to the measured value +5%. See `.doc/wasm-signatures-2026-11-27.md`.
 

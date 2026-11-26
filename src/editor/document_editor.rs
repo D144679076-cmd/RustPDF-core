@@ -449,10 +449,15 @@ impl PdfEditor {
     /// original file survive. Required for redaction, where the original data
     /// must not be recoverable from the output file.
     ///
-    // TODO(crypto): save_new does not re-encrypt or carry `/Encrypt` forward, so
-    // rewriting an encrypted document produces a structurally-encrypted-but-
-    // plaintext file. The text-edit/save path uses save_append (which does
-    // re-encrypt); redaction of encrypted docs is a separate follow-up.
+    /// Encryption: with the `crypto` feature, a document that was encrypted on
+    /// open is re-encrypted with its source security handler (same file key,
+    /// `/Encrypt` dictionary and `/ID`); calling `set_encryption` first replaces
+    /// that with fresh options instead (requires an Enterprise license). Without
+    /// `crypto`, an encrypted source cannot be rewritten.
+    ///
+    /// # Errors
+    /// Returns an error when an object cannot be copied or serialized, or when the
+    /// requested encryption is not allowed (license tier, PDF 2.0 with RC4).
     pub fn save_new(&mut self) -> Result<Vec<u8>> {
         // ── Pass 1: build the fresh pool ──────────────────────────────────────
         // Doc-sourced objects may carry still-encrypted stream bodies (string

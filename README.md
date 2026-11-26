@@ -1,6 +1,6 @@
-# RustPDF-core
+# Recto (`rectopdf`)
 
-A fast, WASM-compatible PDF engine written in Rust. Powers the [pdf-engine](https://github.com/D144679076-cmd/pdf-engine) commercial editor.
+Recto is a PDF SDK written in Rust and compiled to WebAssembly that lets apps view, search, edit, sign and redact PDFs — in the browser or natively.
 
 [![License: ELv2](https://img.shields.io/badge/License-Elastic_v2-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.87%2B-orange.svg)](https://www.rust-lang.org)
@@ -10,7 +10,7 @@ A fast, WASM-compatible PDF engine written in Rust. Powers the [pdf-engine](http
 
 ## What It Does
 
-RustPDF-core is a pure-Rust PDF library that parses, renders, and edits PDF documents. It compiles to both native binaries and WebAssembly, making it suitable for server-side processing and browser-based editors alike.
+`rectopdf` is the pure-Rust engine behind Recto. It parses, renders, and edits PDF documents. It compiles to both native binaries and WebAssembly, making it suitable for server-side processing and browser-based editors alike.
 
 ---
 
@@ -32,8 +32,8 @@ RustPDF-core is a pure-Rust PDF library that parses, renders, and edits PDF docu
 
 ## Architecture
 
-```
-pdf-core/
+```text
+rectopdf/
 ├── parser/       # Tokenizer, object parser, xref, filters (Flate, LZW, DCT…)
 ├── document/     # Catalog, pages, metadata, outlines, name trees
 ├── content/      # Content stream interpreter (graphics state, text state)
@@ -59,32 +59,61 @@ Add to `Cargo.toml`:
 
 ```toml
 [dependencies]
-rectopdf = { git = "https://github.com/D144679076-cmd/RustPDF-core.git", features = ["render"] }
+rectopdf = { version = "0.3", features = ["render", "writer", "search"] }
 ```
 
-Parse and render a page:
+Parse a document and render page 0 to RGBA pixels:
 
-```rust
-use rectopdf::{Document, render::PageRenderer};
+```rust,no_run
+use rectopdf::{render::render_page_rgba, PdfDocument};
 
-let data = std::fs::read("document.pdf")?;
-let doc = Document::from_bytes(&data)?;
-let page = doc.page(0)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = PdfDocument::parse(std::fs::read("document.pdf")?)?;
+    println!("{} pages", doc.page_count()?);
 
-let renderer = PageRenderer::new();
-let image = renderer.render_page_rgba(&page, 150.0)?; // 150 DPI
-// image.data() → Vec<u8> RGBA pixels
+    // scale 1.0 = 72 DPI, 2.0 = 144 DPI
+    let (width, height, rgba) = render_page_rgba(&doc, 0, 2.0)?;
+    assert_eq!(rgba.len(), width as usize * height as usize * 4);
+    Ok(())
+}
 ```
 
-Extract text:
+Extract the text of page 0 and search the whole document:
 
-```rust
-use rectopdf::{Document, text::TextExtractor};
+```rust,no_run
+use rectopdf::document::catalog::Catalog;
+use rectopdf::document::page::Page;
+use rectopdf::text::{search_document, TextExtractor};
+use rectopdf::PdfDocument;
 
-let doc = Document::from_bytes(&data)?;
-let spans = TextExtractor::extract_page(&doc, 0)?;
-for span in spans {
-    println!("{} @ ({}, {})", span.text, span.x, span.y);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = PdfDocument::parse(std::fs::read("document.pdf")?)?;
+
+    let catalog = Catalog::from_document(&doc)?;
+    let page = Page::from_dict(&doc, &catalog.get_page_dict(&doc, 0)?)?;
+    for line in TextExtractor::extract_from_page(&doc, &page)?.into_lines() {
+        println!("{}", line.text());
+    }
+
+    for hit in search_document(&doc, "invoice", false)? {
+        println!("page {}: {} at {:?}", hit.page_index, hit.text, hit.bounds);
+    }
+    Ok(())
+}
+```
+
+Rotate a page and save the change as an incremental update (editing needs a Pro
+license; without one the call returns `PdfError::LicenseRequired`):
+
+```rust,no_run
+use rectopdf::editor::{page_editor::rotate_page, PdfEditor};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let original = std::fs::read("document.pdf")?;
+    let mut editor = PdfEditor::open(original.clone())?;
+    rotate_page(&mut editor, 0, 90)?;
+    std::fs::write("rotated.pdf", editor.save_append(&original)?)?;
+    Ok(())
 }
 ```
 
@@ -93,25 +122,27 @@ for span in spans {
 Build with [wasm-pack](https://rustwasm.github.io/wasm-pack/):
 
 ```bash
-wasm-pack build --target web --features wasm,render
+wasm-pack build --target web --features wasm-render
 ```
 
 Use in JavaScript/TypeScript:
 
 ```typescript
-import init, { WasmDocument } from './pkg/rectopdf.js';
+import init, { WasmDocument, WasmRenderer } from './pkg/rectopdf.js';
 
 await init();
 
 const bytes = new Uint8Array(await file.arrayBuffer());
-const doc = WasmDocument.from_bytes(bytes);
+const doc = WasmDocument.parse(bytes);
 
 console.log(`Pages: ${doc.page_count()}`);
 
-// Render page 0 at 150 DPI → RGBA Uint8Array
-const result = doc.render_page(0, 150.0);
+// Render page 0 at 144 DPI (scale 2.0) -> RGBA Uint8Array
+const result = WasmRenderer.render_page(doc, 0, 2.0);
 const pixels = result.rgba_bytes();
 ```
+
+Most apps should use the npm packages (`@rectopdf/sdk`, `@rectopdf/editor`) instead of the raw bindings.
 
 ---
 
@@ -121,7 +152,7 @@ Enable only what you need — keeps binary size minimal, especially for WASM:
 
 ```toml
 [dependencies]
-rectopdf = { ..., features = ["render", "crypto", "forms"] }
+rectopdf = { version = "0.3", features = ["render", "crypto", "forms"] }
 ```
 
 | Flag | Enables | Adds |
@@ -171,7 +202,7 @@ wasm-pack build --target web --features wasm-viewer --out-dir pkg-viewer
 ### Verify WASM compatibility
 
 ```bash
-cargo build --target wasm32-unknown-unknown --features wasm,render
+cargo build --target wasm32-unknown-unknown --features wasm-render
 ```
 
 ---
@@ -197,7 +228,7 @@ cargo build --target wasm32-unknown-unknown
 
 ### Commit style
 
-```
+```text
 feat(parser): add object stream decoding
 fix(render): correct glyph advance for CID fonts
 ```
@@ -210,7 +241,7 @@ Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`
 
 All errors carry a byte offset for precise diagnostics:
 
-```rust
+```rust,ignore
 pub enum PdfError {
     Parse { message: String, offset: usize },
     Encryption { message: String, offset: usize },
