@@ -135,6 +135,19 @@ pub struct ContentInterpreter {
     /// Marked-content visibility stack: one entry per `/BDC`, `true` when
     /// that sequence is hidden by optional content.
     oc_stack: Vec<bool>,
+    /// Per-run cache of parsed font info keyed by the font object id, so a
+    /// ToUnicode CMap and `/W` array are parsed once per font instead of once per
+    /// text-show operator (a page has hundreds to thousands of those).
+    font_info_cache: std::collections::HashMap<u32, std::rc::Rc<ShowFontInfo>>,
+}
+
+/// Everything `show_text` needs to know about a font resource, resolved once.
+struct ShowFontInfo {
+    cmap: Option<crate::fonts::cmap::CMap>,
+    is_composite: bool,
+    widths: Option<crate::fonts::types::FontWidths>,
+    predefined: Option<Arc<crate::fonts::predefined::PredefinedCMap>>,
+    dict: Option<crate::parser::objects::PdfDict>,
 }
 
 const MAX_ERRORS: u32 = 2000;
@@ -152,7 +165,46 @@ impl ContentInterpreter {
             type3_depth: 0,
             ocg: None,
             oc_stack: Vec::new(),
+            font_info_cache: std::collections::HashMap::new(),
         }
+    }
+
+    /// Resolve (and cache by font object id) the font info for `font_name`.
+    fn font_info(
+        &mut self,
+        font_name: &str,
+        doc: Option<&PdfDocument>,
+        resources: Option<&crate::parser::objects::PdfDict>,
+    ) -> std::rc::Rc<ShowFontInfo> {
+        let key = resources
+            .and_then(|r| match r.get("Font") {
+                Some(PdfObject::Dictionary(d)) => d.get(font_name),
+                _ => None,
+            })
+            .and_then(|o| match o {
+                PdfObject::Reference(id, _) => Some(id.clone()),
+                _ => None,
+            });
+        if let Some(hit) = key.and_then(|k| self.font_info_cache.get(&k)) {
+            return std::rc::Rc::clone(hit);
+        }
+        let (cmap, is_composite, widths) = resolve_font_info(font_name, doc, resources);
+        let predefined = if is_composite && cmap.is_none() {
+            resolve_predefined_cmap(font_name, doc, resources)
+        } else {
+            None
+        };
+        let info = std::rc::Rc::new(ShowFontInfo {
+            cmap,
+            is_composite,
+            widths,
+            predefined,
+            dict: resolve_font_dict(font_name, doc, resources),
+        });
+        if let Some(k) = key {
+            self.font_info_cache.insert(k, std::rc::Rc::clone(&info));
+        }
+        info
     }
 
     /// Build the optional-content filter when interpreting with a document.
@@ -710,17 +762,12 @@ impl ContentInterpreter {
         // Includes font_size × text_matrix_scale × CTM_scale. Used for rasterization.
         let font_size_px = (render_matrix.b.powi(2) + render_matrix.d.powi(2)).sqrt();
 
-        // Resolve ToUnicode CMap and font type for this font resource name.
-        let (cmap, is_composite, font_widths) =
-            resolve_font_info(&self.text.font_name, doc, resources);
-        // Bundled Adobe predefined CMap for Type0 fonts whose /Encoding
-        // names one (e.g. /Adobe-GB1) but does not embed it. ToUnicode (if
-        // present) stays authoritative for the extracted text.
-        let predefined = if is_composite && cmap.is_none() {
-            resolve_predefined_cmap(&self.text.font_name, doc, resources)
-        } else {
-            None
-        };
+        // Resolve ToUnicode CMap, widths, predefined CMap and font dict (cached per font).
+        let font_info = self.font_info(&self.text.font_name.clone(), doc, resources);
+        let cmap = &font_info.cmap;
+        let is_composite = font_info.is_composite;
+        let font_widths = &font_info.widths;
+        let predefined = font_info.predefined.clone();
 
         // Type 3 fonts carry their glyphs as charproc content streams, not
         // embedded font programs — they take an entirely different drawing
@@ -729,15 +776,14 @@ impl ContentInterpreter {
         // extraction keeps working. Return value carries the per-glyph pixel
         // advances this path just consumed.
         let mut type3_advances: Option<(Vec<f64>, Vec<f64>)> = None;
-        if let Some(font_dict) = resolve_font_dict(&self.text.font_name, doc, resources) {
+        if let Some(font_dict) = font_info.dict.as_ref() {
             let is_type3 = font_dict
                 .get("Subtype")
                 .and_then(|o| o.as_name())
                 .map(|s| s == "Type3")
                 .unwrap_or(false);
             if is_type3 {
-                match self.show_text_type3(bytes, device, doc, resources, &font_dict, &font_widths)
-                {
+                match self.show_text_type3(bytes, device, doc, resources, font_dict, font_widths) {
                     Ok(adv) => type3_advances = adv,
                     Err(e) => {
                         self.error_count = self.error_count.saturating_add(1);
@@ -2819,5 +2865,32 @@ mod tests {
         assert_eq!(device.spans.len(), 1);
         assert_eq!(device.spans[0].text, "\u{3000}\u{3001}");
         assert_eq!(device.spans[0].char_cids, vec![96, 97]);
+    }
+
+    #[cfg(feature = "cmaps")]
+    #[test]
+    fn font_info_cached_per_font_and_not_shared_across_runs() {
+        let doc = build_pdf_with_predefined_cmap_font();
+        let mut resources = crate::parser::objects::PdfDict::new();
+        let mut fonts = crate::parser::objects::PdfDict::new();
+        fonts.insert("F1".to_string(), PdfObject::Reference(4, 0));
+        resources.insert("Font".to_string(), PdfObject::Dictionary(fonts));
+
+        // Two show-text operators on the same font: one resolve (miss), one hit,
+        // and both decode exactly as an uncached run would.
+        let content = b"BT /F1 12 Tf 72 700 Td <A1A1> Tj <A1A2> Tj ET";
+        let mut interp = ContentInterpreter::new();
+        assert!(interp.font_info_cache.is_empty());
+        let mut device = TextCollector::new();
+        interp
+            .interpret_with_doc(content, &mut device, &doc, &resources)
+            .unwrap();
+        assert_eq!(interp.font_info_cache.len(), 1);
+        assert_eq!(device.spans.len(), 2);
+        assert_eq!(device.spans[0].text, "\u{3000}");
+        assert_eq!(device.spans[1].text, "\u{3001}");
+
+        // A new interpreter (e.g. after an edit changed the document) starts empty.
+        assert!(ContentInterpreter::new().font_info_cache.is_empty());
     }
 }
