@@ -1489,25 +1489,52 @@ impl<'doc> PageRenderer<'doc> {
         };
         let transform = matrix_to_transform(&state.ctm);
 
+        // Only the path bbox (+2 px for anti-aliasing) can receive pattern pixels, so the
+        // mask test and the composite are limited to it; a new Pixmap is already
+        // transparent, no clearing pass needed.
+        let (rx0, ry0, rx1, ry1) = if clip_x_min.is_finite()
+            && clip_y_min.is_finite()
+            && clip_x_max.is_finite()
+            && clip_y_max.is_finite()
+        {
+            let clamp = |v: f64, max: u32| v.clamp(0.0, max as f64) as u32;
+            (
+                clamp((clip_x_min - 2.0).floor(), canvas_w),
+                clamp((clip_y_min - 2.0).floor(), canvas_h),
+                clamp((clip_x_max + 2.0).ceil(), canvas_w),
+                clamp((clip_y_max + 2.0).ceil(), canvas_h),
+            )
+        } else {
+            (0, 0, canvas_w, canvas_h)
+        };
+        let mut region = (rx0, ry0, rx1, ry1);
         if let Some(mut mask_pix) = tiny_skia::Pixmap::new(canvas_w, canvas_h) {
-            mask_pix.fill(tiny_skia::Color::TRANSPARENT);
             let mut white_paint = tiny_skia::Paint::default();
             white_paint.set_color(tiny_skia::Color::WHITE);
             mask_pix.fill_path(&sk_path, &white_paint, sk_rule, transform, None);
-            let mask_data = mask_pix.data().to_vec();
+            let mask_data = mask_pix.data();
             let tile_data = tiled_buf.inner.data_mut();
-            for i in (0..tile_data.len()).step_by(4) {
-                if mask_data.get(i + 3).copied().unwrap_or(0) == 0 {
-                    tile_data[i] = 0;
-                    tile_data[i + 1] = 0;
-                    tile_data[i + 2] = 0;
-                    tile_data[i + 3] = 0;
+            for row in ry0..ry1 {
+                for col in rx0..rx1 {
+                    let i = (row as usize * canvas_w as usize + col as usize) * 4;
+                    if mask_data.get(i + 3).copied().unwrap_or(0) == 0 {
+                        tile_data[i..i + 4].fill(0);
+                    }
                 }
             }
+        } else {
+            region = (0, 0, canvas_w, canvas_h);
         }
 
-        self.canvas
-            .composite_over(&tiled_buf, state.fill_alpha, state.blend_mode);
+        self.canvas.composite_over_region(
+            &tiled_buf,
+            state.fill_alpha,
+            state.blend_mode,
+            region.0,
+            region.1,
+            region.2,
+            region.3,
+        );
     }
 
     /// Fill a path using a pattern resolved from Resources.
