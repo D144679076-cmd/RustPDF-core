@@ -56,10 +56,12 @@ pub fn fill_path_with_rule(
         PdfFillRule::EvenOdd => FillRule::EvenOdd,
     };
     let sk_transform = matrix_to_transform(transform);
-    let clip_mask = build_clip_mask(&gfx.clip_path, canvas.width, canvas.height);
-    canvas
-        .pixmap_mut()
-        .fill_path(&sk_path, &paint, sk_rule, sk_transform, clip_mask.as_ref());
+    let (w, h) = (canvas.width, canvas.height);
+    with_clip_mask(&gfx.clip_path, w, h, |clip_mask| {
+        canvas
+            .pixmap_mut()
+            .fill_path(&sk_path, &paint, sk_rule, sk_transform, clip_mask);
+    });
 }
 
 /// Stroke a path using the current graphics state stroke color and line style.
@@ -94,15 +96,96 @@ pub fn stroke_path(
     };
 
     let sk_transform = matrix_to_transform(transform);
-    let clip_mask = build_clip_mask(&gfx.clip_path, canvas.width, canvas.height);
-    canvas
-        .pixmap_mut()
-        .stroke_path(&sk_path, &paint, &stroke, sk_transform, clip_mask.as_ref());
+    let (w, h) = (canvas.width, canvas.height);
+    with_clip_mask(&gfx.clip_path, w, h, |clip_mask| {
+        canvas
+            .pixmap_mut()
+            .stroke_path(&sk_path, &paint, &stroke, sk_transform, clip_mask);
+    });
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Number of clip masks kept per thread (page-sized each, so keep this small).
+const CLIP_CACHE_SLOTS: usize = 4;
+
+type ClipCache = std::cell::RefCell<Vec<(u64, tiny_skia::Mask)>>;
+
+thread_local! {
+    /// Recently built clip masks keyed by a content hash of the clip stack and
+    /// canvas size. Content pages typically paint hundreds of objects under the
+    /// same clip; rebuilding a canvas-sized mask for each one dominated render time.
+    /// The key is derived from the clip geometry itself, so no invalidation is
+    /// needed: a different clip, CTM or canvas size is a different key.
+    static CLIP_CACHE: ClipCache = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hash a clip stack together with the canvas size.
+fn clip_key(clips: &[ClipEntry], width: u32, height: u32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut h);
+    height.hash(&mut h);
+    for c in clips {
+        matches!(c.rule, PdfFillRule::EvenOdd).hash(&mut h);
+        for v in [c.ctm.a, c.ctm.b, c.ctm.c, c.ctm.d, c.ctm.e, c.ctm.f] {
+            v.to_bits().hash(&mut h);
+        }
+        c.path.segments.len().hash(&mut h);
+        for seg in &c.path.segments {
+            match seg {
+                PathSegment::MoveTo(p) => (0u8, p.x.to_bits(), p.y.to_bits()).hash(&mut h),
+                PathSegment::LineTo(p) => (1u8, p.x.to_bits(), p.y.to_bits()).hash(&mut h),
+                PathSegment::CurveTo(a, b, c3) => {
+                    2u8.hash(&mut h);
+                    for q in [a, b, c3] {
+                        (q.x.to_bits(), q.y.to_bits()).hash(&mut h);
+                    }
+                }
+                PathSegment::ClosePath => 3u8.hash(&mut h),
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Run `f` with the clip mask for `clips` (or `None` when there is no clip),
+/// building it only on a cache miss.
+fn with_clip_mask<R>(
+    clips: &[ClipEntry],
+    width: u32,
+    height: u32,
+    f: impl FnOnce(Option<&tiny_skia::Mask>) -> R,
+) -> R {
+    if clips.is_empty() {
+        return f(None);
+    }
+    let key = clip_key(clips, width, height);
+    CLIP_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
+            // Move to the back (most recently used).
+            let entry = cache.remove(i);
+            cache.push(entry);
+        } else {
+            let Some(mask) = build_clip_mask(clips, width, height) else {
+                return f(None);
+            };
+            if cache.len() >= CLIP_CACHE_SLOTS {
+                cache.remove(0);
+            }
+            cache.push((key, mask));
+        }
+        f(cache.last().map(|(_, m)| m))
+    })
+}
+
+/// Drop every cached clip mask on the current thread (frees memory after a render).
+pub fn clear_clip_cache() {
+    CLIP_CACHE.with(|c| c.borrow_mut().clear());
+}
 
 /// Build a tiny_skia clip mask by intersecting all active clip layers.
 ///
@@ -228,6 +311,70 @@ mod tests {
         assert_eq!(data[idx], 255, "R should be 255");
         assert_eq!(data[idx + 1], 0, "G should be 0");
         assert_eq!(data[idx + 2], 0, "B should be 0");
+    }
+
+    fn clip_gfx(x: f64) -> GraphicsState {
+        let mut clip = Path::new();
+        clip.rect(x, 0.0, 20.0, 60.0);
+        GraphicsState {
+            fill_color: Color::Rgb(1.0, 0.0, 0.0),
+            clip_path: vec![ClipEntry {
+                path: clip,
+                rule: PdfFillRule::NonZero,
+                ctm: identity(),
+            }],
+            ..GraphicsState::default()
+        }
+    }
+
+    #[test]
+    fn clip_cache_hit_miss_and_correctness() {
+        clear_clip_cache();
+        let path = make_rect_path();
+        let count = || CLIP_CACHE.with(|c| c.borrow().len());
+        let mut a = PixmapBuffer::new(60, 60).unwrap();
+        fill_path_with_rule(
+            &path,
+            &clip_gfx(0.0),
+            PdfFillRule::NonZero,
+            &identity(),
+            &mut a,
+        );
+        assert_eq!(count(), 1);
+        // Same clip again: hit, no new entry, identical pixels.
+        let mut b = PixmapBuffer::new(60, 60).unwrap();
+        fill_path_with_rule(
+            &path,
+            &clip_gfx(0.0),
+            PdfFillRule::NonZero,
+            &identity(),
+            &mut b,
+        );
+        assert_eq!(count(), 1);
+        assert_eq!(a.data(), b.data());
+        // Different clip: miss, and the output follows the new clip, not the stale one.
+        let mut c = PixmapBuffer::new(60, 60).unwrap();
+        fill_path_with_rule(
+            &path,
+            &clip_gfx(30.0),
+            PdfFillRule::NonZero,
+            &identity(),
+            &mut c,
+        );
+        assert_eq!(count(), 2);
+        assert_ne!(a.data(), c.data());
+        // Different canvas size: separate key.
+        let mut d = PixmapBuffer::new(80, 60).unwrap();
+        fill_path_with_rule(
+            &path,
+            &clip_gfx(0.0),
+            PdfFillRule::NonZero,
+            &identity(),
+            &mut d,
+        );
+        assert_eq!(count(), 3);
+        clear_clip_cache();
+        assert_eq!(count(), 0);
     }
 
     #[test]
