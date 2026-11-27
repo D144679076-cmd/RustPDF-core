@@ -198,6 +198,20 @@ impl WasmEditor {
         super::document::WasmDocument { doc }
     }
 
+    /// Serialise the committed state (original bytes plus the writer pool as an
+    /// incremental update) so a second engine instance (a render worker) can
+    /// reproduce exactly what [`make_committed_doc`](Self::make_committed_doc) renders.
+    ///
+    /// Unlike [`save`](Self::save) this does **not** apply the trial watermark and does
+    /// not replace the editor's base bytes, so it is safe to call after every commit.
+    pub fn committed_snapshot(&mut self) -> Result<js_sys::Uint8Array, JsError> {
+        let bytes = self
+            .editor
+            .save_append(&self.original_bytes)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(js_sys::Uint8Array::from(bytes.as_slice()))
+    }
+
     /// Extract pages `start..end` (0-based, exclusive end) into a new PDF document.
     ///
     /// Returns the bytes of the new PDF. Requires a Pro license.

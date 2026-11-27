@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Performance
+- Page rendering: clip masks are cached per clip stack, shading and tiling pattern fills and soft-masked fills only process the path's bounding box (they used to rasterise, mask and composite the whole canvas for every fill), and font info (ToUnicode CMap, `/W` widths) is resolved once per font per render instead of once per text operator. `tieng-viet.pdf` page 1: 1.9 s to 0.2 s at scale 1; whole 17-page document 4.2 s to under 2 s native.
+
+### Added
+- `WasmEditor::committed_snapshot()`: the committed state as PDF bytes (original plus incremental update) without the trial watermark and without changing the editor, used to mirror edits into a render worker.
+
 ### Changed
 - **BREAKING: the product is now Recto and the crate is `rectopdf` (was `pdf-core`).** Never published under the old name, so there is no compatibility shim. The library is `rectopdf` (`use rectopdf::...`), the uniffi namespace and UDL file are `rectopdf`/`rectopdf.udl`, and the wasm-pack outputs are `rectopdf.js`/`rectopdf_bg.wasm` (SDK) and `rectopdf_viewer.js`/`rectopdf_viewer_bg.wasm` (viewer). Environment variables are renamed `PDF_CORE_*` -> `RECTOPDF_*` (`RECTOPDF_LICENSE_PRIVATE_KEY`, `RECTOPDF_REQUIRE_RELEASE_KEY`, `RECTOPDF_LICENSE`). The trial watermark now reads "UNLICENSED - Recto trial" and log lines are prefixed `[recto]`. The license key format (`PDL\x02` magic) and the `[license:<kind>]` error tokens are unchanged, so already-issued keys keep working. The `keygen`, `pdf-inspect` and `pdf-server` binaries keep their names.
 
