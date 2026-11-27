@@ -212,6 +212,10 @@ harness = false
 required-features = ["render"]
 
 [[example]]
+name = "perf_render"
+required-features = ["render"]
+
+[[example]]
 name = "generate_tagged_fixtures"
 required-features = ["ua"]
 

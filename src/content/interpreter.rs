@@ -182,7 +182,7 @@ impl ContentInterpreter {
                 _ => None,
             })
             .and_then(|o| match o {
-                PdfObject::Reference(id, _) => Some(id.clone()),
+                PdfObject::Reference(id, _) => Some(*id),
                 _ => None,
             });
         if let Some(hit) = key.and_then(|k| self.font_info_cache.get(&k)) {
@@ -822,7 +822,7 @@ impl ContentInterpreter {
             bytes,
             is_composite,
             predefined.as_deref(),
-            &font_widths,
+            font_widths,
             self.text.font_size,
         );
         // `compute_text_width` works in text space (raw Tf size). Scale it by
