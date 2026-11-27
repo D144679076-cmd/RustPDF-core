@@ -349,7 +349,7 @@ mod tests {
         s /= 60;
         let hour = s % 24;
         s /= 24;
-        // `is_multiple_of` needs Rust 1.89+, above the crate MSRV (1.87).
+        // `is_multiple_of` needs Rust 1.89+, above the crate MSRV (1.88).
         #[allow(clippy::manual_is_multiple_of)]
         let leap = |y: u32| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
         let mut y = 1970u32;

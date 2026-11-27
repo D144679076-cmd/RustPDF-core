@@ -167,23 +167,25 @@ const fn face(bundle: &'static FontBundle, idx: usize) -> BundledFace {
     BundledFace { bundle, idx }
 }
 
-const LIBERATION_SANS_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 0);
-const LIBERATION_SANS_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 1);
-const LIBERATION_SANS_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 2);
-const LIBERATION_SANS_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 3);
+// `static`, not `const`: a const holding `&BUNDLE_*` (interior-mutable OnceLock) is
+// rejected by rustc < 1.89 ("reference to mutable memory in `const`").
+static LIBERATION_SANS_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 0);
+static LIBERATION_SANS_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 1);
+static LIBERATION_SANS_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 2);
+static LIBERATION_SANS_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 3);
 
-const LIBERATION_SERIF_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 4);
-const LIBERATION_SERIF_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 5);
-const LIBERATION_SERIF_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 6);
-const LIBERATION_SERIF_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 7);
+static LIBERATION_SERIF_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 4);
+static LIBERATION_SERIF_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 5);
+static LIBERATION_SERIF_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 6);
+static LIBERATION_SERIF_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 7);
 
-const LIBERATION_MONO_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 8);
-const LIBERATION_MONO_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 9);
-const LIBERATION_MONO_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 10);
-const LIBERATION_MONO_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 11);
+static LIBERATION_MONO_REGULAR: BundledFace = face(&BUNDLE_LIBERATION, 8);
+static LIBERATION_MONO_BOLD: BundledFace = face(&BUNDLE_LIBERATION, 9);
+static LIBERATION_MONO_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 10);
+static LIBERATION_MONO_BOLD_ITALIC: BundledFace = face(&BUNDLE_LIBERATION, 11);
 
 // Best available fallback for Symbol and ZapfDingbats.
-const DEJAVU_SANS: BundledFace = face(&BUNDLE_DEJAVU, 0);
+static DEJAVU_SANS: BundledFace = face(&BUNDLE_DEJAVU, 0);
 
 /// Display names of every font family the embedded resolver can render distinctly.
 ///

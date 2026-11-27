@@ -10,7 +10,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **BREAKING (public enum): `PdfError::WriteError`, `PdfError::InvalidStructure` and `PdfError::LicenseRequired` now carry `offset: usize` (R7: every variant has a byte offset).** The offset is 0 where no position applies, which is the case for every current producer (`PdfError::write_error` / `invalid_structure` and the license tier check). `Display` output is unchanged. Code that builds these variants with struct syntax must add `offset: 0`; patterns written with `{ .. }` keep working. `License` already carried an offset.
 
+- **MSRV raised from 1.87 to 1.88 (R6).** Verified with real toolchains: `cargo +1.87 check` passes with no features and without `signatures`, but fails with `signatures` because `rsa 0.10` depends on `sha2 0.11`, whose current releases require rustc 1.88. The dependency set was checked with `cargo +1.88 check` for no features, `render,ua,forms,signatures,search,crypto,trust-roots` and `--all-features`. A CI job now runs this check.
+
 ### Fixed
+- The bundled-font faces in `src/fonts/font_resolver.rs` are `static` instead of `const`: a `const` holding a reference to an interior-mutable static (`OnceLock`) is rejected by rustc before 1.89 ("reference to mutable memory in `const`"), so the `render` feature did not compile on the declared MSRV. No behaviour change.
+- `cargo test` from the packaged crate: tests that read fixtures left out of the package (`Group-3.pdf`, `Unit_1.pdf`, `vi/tieng-viet.pdf`) now skip with a log line, and the small `rsa_kat` vectors are packaged (R8).
 - `PdfError::LicenseRequired` now carries `required` (the tier name) and its message names the tier the feature actually needs (`requires a Pro license` / `requires an Enterprise license`) instead of always saying "Pro or Enterprise".
 - The crate README quick start now uses the real public API and is compiled as a doctest (`cargo test --doc` with `render,writer,search`).
 - Corrected stale comments: `keygen` no longer mentions a non-existent `PDF_CORE_LICENSE_PUBKEY`, and `PdfEditor::save_new` documents that it re-encrypts with the source handler.

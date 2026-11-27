@@ -2,7 +2,7 @@
 name = "rectopdf"
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.88"
 description = "Recto is a PDF SDK written in Rust and compiled to WebAssembly that lets apps view, search, edit, sign and redact PDFs — in the browser or natively."
 license = "Elastic-2.0"
 repository = "https://github.com/D144679076-cmd/RustPDF-SDK"
