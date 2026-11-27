@@ -823,8 +823,8 @@ mod tests {
 
     #[test]
     fn test_positive_real() {
-        let mut lexer = Lexer::new(b"3.14");
-        assert_eq!(lexer.next_token().unwrap(), Token::Real(3.14));
+        let mut lexer = Lexer::new(b"3.25");
+        assert_eq!(lexer.next_token().unwrap(), Token::Real(3.25));
         assert_eq!(lexer.next_token().unwrap(), Token::Eof);
     }
 

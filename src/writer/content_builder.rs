@@ -451,7 +451,6 @@ impl ContentBuilder {
 mod tests {
     use super::*;
     use crate::content::operators::parse_content_stream;
-    use crate::parser::objects::PdfObject;
 
     fn build(f: impl Fn(&mut ContentBuilder)) -> Vec<u8> {
         let mut b = ContentBuilder::new();

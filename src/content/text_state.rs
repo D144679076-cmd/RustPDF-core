@@ -270,14 +270,16 @@ mod tests {
 
     #[test]
     fn test_begin_text_resets_matrices() {
-        let mut ts = TextState::default();
-        ts.tm = Matrix {
-            a: 2.0,
-            b: 0.0,
-            c: 0.0,
-            d: 2.0,
-            e: 50.0,
-            f: 50.0,
+        let mut ts = TextState {
+            tm: Matrix {
+                a: 2.0,
+                b: 0.0,
+                c: 0.0,
+                d: 2.0,
+                e: 50.0,
+                f: 50.0,
+            },
+            ..TextState::default()
         };
         ts.begin_text();
         assert_eq!(ts.tm, Matrix::identity());
@@ -297,8 +299,10 @@ mod tests {
 
     #[test]
     fn test_next_line() {
-        let mut ts = TextState::default();
-        ts.leading = 12.0;
+        let mut ts = TextState {
+            leading: 12.0,
+            ..TextState::default()
+        };
         ts.begin_text();
         ts.move_text_position(72.0, 700.0);
         ts.next_line();
@@ -308,8 +312,10 @@ mod tests {
 
     #[test]
     fn test_advance_glyph() {
-        let mut ts = TextState::default();
-        ts.font_size = 12.0;
+        let mut ts = TextState {
+            font_size: 12.0,
+            ..TextState::default()
+        };
         ts.begin_text();
         ts.advance_glyph(6.0, false);
         assert!((ts.tm.e - 6.0).abs() < 1e-10);
@@ -317,9 +323,11 @@ mod tests {
 
     #[test]
     fn test_advance_glyph_with_word_spacing() {
-        let mut ts = TextState::default();
-        ts.font_size = 12.0;
-        ts.word_spacing = 2.0;
+        let mut ts = TextState {
+            font_size: 12.0,
+            word_spacing: 2.0,
+            ..TextState::default()
+        };
         ts.begin_text();
         ts.advance_glyph(6.0, true);
         assert!((ts.tm.e - 8.0).abs() < 1e-10);
@@ -327,8 +335,10 @@ mod tests {
 
     #[test]
     fn test_tj_displacement() {
-        let mut ts = TextState::default();
-        ts.font_size = 12.0;
+        let mut ts = TextState {
+            font_size: 12.0,
+            ..TextState::default()
+        };
         ts.begin_text();
         // -120 thousandths → move right by 120/1000 * 12 = 1.44
         ts.advance_tj_displacement(-120.0);

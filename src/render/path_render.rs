@@ -216,8 +216,10 @@ mod tests {
     #[test]
     fn test_fill_rect_path() {
         let mut canvas = PixmapBuffer::new(60, 60).unwrap();
-        let mut gfx = GraphicsState::default();
-        gfx.fill_color = Color::Rgb(1.0, 0.0, 0.0);
+        let gfx = GraphicsState {
+            fill_color: Color::Rgb(1.0, 0.0, 0.0),
+            ..GraphicsState::default()
+        };
         let path = make_rect_path();
         fill_path_with_rule(&path, &gfx, PdfFillRule::NonZero, &identity(), &mut canvas);
         // Center pixel at (25, 25) should be red
@@ -231,9 +233,11 @@ mod tests {
     #[test]
     fn test_stroke_rect_path() {
         let mut canvas = PixmapBuffer::new(60, 60).unwrap();
-        let mut gfx = GraphicsState::default();
-        gfx.stroke_color = Color::Rgb(0.0, 0.0, 1.0);
-        gfx.line_width = 2.0;
+        let gfx = GraphicsState {
+            stroke_color: Color::Rgb(0.0, 0.0, 1.0),
+            line_width: 2.0,
+            ..GraphicsState::default()
+        };
         let path = make_rect_path();
         stroke_path(&path, &gfx, &identity(), &mut canvas);
         let data = canvas.data();

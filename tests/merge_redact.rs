@@ -2,7 +2,7 @@
 
 /// Activate a Pro license once for the process so the gated merge/redact
 /// functions pass the license check. Idempotent — safe to call from every test.
-#[cfg(feature = "crypto")]
+#[cfg(all(feature = "crypto", feature = "writer"))]
 fn ensure_pro_license() {
     use rectopdf::license::test_key::encode_license_key;
     use rectopdf::license::{activate, validate_license_key, Tier};

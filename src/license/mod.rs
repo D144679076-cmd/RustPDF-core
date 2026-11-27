@@ -288,12 +288,9 @@ pub fn require(min_tier: Tier, feature: &'static str) -> Result<()> {
     // Tests always get unrestricted access; the OnceLock cannot be reset
     // between tests in the same process, making per-test tier control
     // impossible. Enforcement logic is tested via direct calls to `require()`.
-    #[cfg(test)]
-    {
-        let _ = (min_tier, feature);
+    if cfg!(test) {
         return Ok(());
     }
-    #[cfg(not(test))]
     check_tier(current_tier(), min_tier, feature)
 }
 

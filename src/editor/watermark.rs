@@ -324,14 +324,14 @@ mod tests {
             resources
                 .get("Font")
                 .and_then(|d| d.as_dict())
-                .map_or(false, |d| !d.is_empty()),
+                .is_some_and(|d| !d.is_empty()),
             "Font resource must be registered"
         );
         assert!(
             resources
                 .get("ExtGState")
                 .and_then(|d| d.as_dict())
-                .map_or(false, |d| !d.is_empty()),
+                .is_some_and(|d| !d.is_empty()),
             "ExtGState resource must be registered"
         );
     }

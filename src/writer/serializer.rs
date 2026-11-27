@@ -243,7 +243,7 @@ mod tests {
     fn reals() {
         assert_eq!(format_real(1.0), "1");
         assert_eq!(format_real(-0.5), "-0.5");
-        assert_eq!(format_real(3.14), "3.14");
+        assert_eq!(format_real(3.25), "3.25");
         assert_eq!(format_real(0.0), "0");
         assert_eq!(format_real(100.0), "100");
     }

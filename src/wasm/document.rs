@@ -529,12 +529,6 @@ impl RenderResult {
             data,
         }
     }
-
-    /// Raw RGBA bytes (native/test access; JS uses `rgba_bytes`).
-    #[cfg(all(test, feature = "wasm-core"))]
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.data
-    }
 }
 
 /// Stateless renderer — call [`WasmRenderer::render_page`] directly.

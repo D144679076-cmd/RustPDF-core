@@ -122,7 +122,7 @@ fn globals_stream_sharing() {
 
 #[test]
 fn invalid_segment_type_rejected() {
-    let mut bad = MMR_STREAM.clone();
+    let mut bad = MMR_STREAM;
     bad[4] = 0x05; // invalid segment type in flags byte
     assert!(decode(&bad, None).is_err());
 }
@@ -193,7 +193,7 @@ fn unknown_page_height_dynamic_growth() {
     // the page must grow to fit the drawn region and the reported height
     // must be the number of rows actually drawn (the old code produced
     // an empty image).
-    let mut stream = MMR_STREAM.clone();
+    let mut stream = MMR_STREAM;
     stream[15..19].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
     let (w, h, buf) = decode_stream(&stream);
     assert_eq!((w, h), (16, 4));

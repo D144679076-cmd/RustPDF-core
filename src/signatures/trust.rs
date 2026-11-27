@@ -210,10 +210,7 @@ mod tests {
         let inter = fixture("chain_inter.der");
         let store = TrustStore::from_cert_ders(&[&root]);
         assert!(store.matches(&root), "exact DER match");
-        assert!(
-            store.matches(&inter) == false,
-            "unrelated cert must not match"
-        );
+        assert!(!store.matches(&inter), "unrelated cert must not match");
         assert_eq!(store.len(), 1);
     }
 

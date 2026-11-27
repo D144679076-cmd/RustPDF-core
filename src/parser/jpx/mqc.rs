@@ -220,7 +220,7 @@ mod tests {
     }
 
     /// A `0xFF` byte followed by `0x8F` continues normally (0x8F is *not*
-    /// > 0x8F): decoder advances into the segment, `ct` becomes 7 for the
+    /// greater than 0x8F): decoder advances into the segment, `ct` becomes 7 for the
     /// next refill. Must decode deterministically without panicking.
     #[test]
     fn mq_ff8f_prefix_decodes() {

@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn nonce_response_parser_accepts_wrapped_integer() {
-        use crate::signatures::cms::{der_int_pos, der_octet, der_oid, der_seq, der_set, der_tlv};
+        use crate::signatures::cms::{der_octet, der_oid, der_seq, der_set, der_tlv};
 
         // ResponseData with responseExtensions: [1] EXPLICIT { Extension {
         // OID nonce, OCTET { [1] INTEGER } } }; single response after it.

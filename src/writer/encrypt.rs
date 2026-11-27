@@ -298,8 +298,8 @@ mod tests {
     fn permissions_to_p_matches_parse() {
         // All allowed (default -1) round-trips.
         let p = permissions_to_p(&parse_permissions(-1));
-        assert_eq!(parse_permissions(p).can_print, true);
-        assert_eq!(parse_permissions(p).can_copy_text, true);
+        assert!(parse_permissions(p).can_print);
+        assert!(parse_permissions(p).can_copy_text);
         // Nothing allowed.
         let none = Permissions::default();
         let p2 = permissions_to_p(&none);

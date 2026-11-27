@@ -337,7 +337,6 @@ mod tests {
     #[test]
     fn delete_page_decrements_count() {
         let data = load("minimal.pdf");
-        let original = data.clone();
         let mut editor = PdfEditor::open(data).unwrap();
         let before = editor.page_count().unwrap();
         add_blank_page(&mut editor, 0, 595.0, 842.0).unwrap();

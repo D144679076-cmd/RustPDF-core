@@ -349,6 +349,8 @@ mod tests {
         s /= 60;
         let hour = s % 24;
         s /= 24;
+        // `is_multiple_of` needs Rust 1.89+, above the crate MSRV (1.87).
+        #[allow(clippy::manual_is_multiple_of)]
         let leap = |y: u32| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
         let mut y = 1970u32;
         let mut d = s as u32;
@@ -784,7 +786,6 @@ mod tests {
         // TimeStampReq ::= SEQ { INT version, SEQ imprint { algId, OCTET },
         //                        INT nonce, BOOL certReq }
         let tlv = |b: &[u8]| -> (Vec<u8>, usize) {
-            let t = b[0];
             let (len, skip) = if b[1] < 0x80 {
                 (b[1] as usize, 1)
             } else {
@@ -935,7 +936,7 @@ mod tests {
         let pos = body
             .windows(OCSP_NONCE_OID_BYTES.len())
             .position(|w| w == OCSP_NONCE_OID_BYTES)?;
-        let mut i = pos + OCSP_NONCE_OID_BYTES.len();
+        let i = pos + OCSP_NONCE_OID_BYTES.len();
         if body.get(i) != Some(&0x04) {
             return None; // extnValue tag
         }

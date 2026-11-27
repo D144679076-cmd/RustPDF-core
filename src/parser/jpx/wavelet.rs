@@ -420,7 +420,7 @@ mod tests {
             orig.push(((seed >> 33) % 256) as f32);
         }
         let res_dims: Vec<(i32, i32, i32, i32)> = (0..3)
-            .map(|l| (0, 0, (16 >> (2 - l)) as i32, (16 >> (2 - l)) as i32))
+            .map(|l| (0, 0, 16 >> (2 - l), 16 >> (2 - l)))
             .collect();
         let mut buf = orig.clone();
         forward_real_2d(&mut buf, w, &res_dims, 3);
@@ -434,9 +434,8 @@ mod tests {
     fn idwt_real_dc_preserved() {
         // constant tile must stay constant through forward+inverse
         let w = 8usize;
-        let res_dims: Vec<(i32, i32, i32, i32)> = (0..3)
-            .map(|l| (0, 0, (8 >> (2 - l)) as i32, (8 >> (2 - l)) as i32))
-            .collect();
+        let res_dims: Vec<(i32, i32, i32, i32)> =
+            (0..3).map(|l| (0, 0, 8 >> (2 - l), 8 >> (2 - l))).collect();
         let mut buf = vec![100f32; w * w];
         forward_real_2d(&mut buf, w, &res_dims, 3);
         idwt_real(&mut buf, w, &res_dims, 3);
@@ -447,7 +446,7 @@ mod tests {
 
     /// `int_ceildivpow2(a, b)` — ceiling(a / 2^b) with C division semantics.
     fn ceildivpow2(a: i32, b: u32) -> i32 {
-        ((a + (1i32 << b) - 1) >> b) as i32
+        (a + (1i32 << b) - 1) >> b
     }
 
     /// Perfect-reconstruction check: encode with the inverse of

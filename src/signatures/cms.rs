@@ -458,9 +458,15 @@ mod tests {
         assert_eq!(parsed.signer.message_digest, Some(&hash[..]));
         assert!(parsed.signer.content_timestamp.is_none());
 
-        let chained =
-            build_cms_signed_data_with_chain(&hash, &key, &cert, None, &[cert.clone()], None)
-                .expect("chain build");
+        let chained = build_cms_signed_data_with_chain(
+            &hash,
+            &key,
+            &cert,
+            None,
+            std::slice::from_ref(&cert),
+            None,
+        )
+        .expect("chain build");
         let parsed = parse_cms_signed_data(&chained).expect("parse chain shape");
         assert_eq!(parsed.certificates.len(), 2, "signer + chain cert");
     }

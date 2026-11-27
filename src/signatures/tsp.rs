@@ -480,7 +480,7 @@ mod tests {
         let (t, alg_val, r2) = der_parse(mi_val).expect("hashAlgorithm");
         assert_eq!(t, 0x30);
         let (t, oid_val, r3) = der_parse(alg_val).expect("alg OID");
-        assert_eq!((t, oid_val), (0x06, &OID_SHA256[..]));
+        assert_eq!((t, oid_val), (0x06, OID_SHA256));
         let (t, null_val, _) = der_parse(r3).expect("alg NULL");
         assert_eq!((t, null_val), (0x05, &[][..]));
         let (t, oct_val, _) = der_parse(r2).expect("hashedMessage");
@@ -577,7 +577,7 @@ mod tests {
             fn post(&self, _u: &str, _c: &str, body: &[u8]) -> Result<Vec<u8>> {
                 // Echo the requested imprint + nonce back (like a real TSA).
                 let (_, req_val, _) = der_parse(body).expect("request SEQ");
-                let (_, _, r) = der_parse(&req_val).expect("version");
+                let (_, _, r) = der_parse(req_val).expect("version");
                 let (_, mi_val, r) = der_parse(r).expect("imprint");
                 let (_, _, mi_rest) = der_parse(mi_val).expect("imprint SEQ");
                 let (_, digest, _) = der_parse(mi_rest).expect("digest");

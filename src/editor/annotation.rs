@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn add_annotation_updates_page_annots() {
-        let (mut editor, original) = editor_with_page();
+        let (mut editor, _original) = editor_with_page();
         let annot = AnnotationBuilder::new(
             AnnotationType::Text {
                 contents: "hello".to_owned(),

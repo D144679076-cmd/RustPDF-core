@@ -21,7 +21,9 @@ fn bbox(w: u32, data: &[u8], pred: impl Fn(&[u8]) -> bool) -> Option<(u32, u32, 
     r
 }
 
-fn corner(i: usize) -> ((u32, u32), (u32, u32, u32, u32), (u32, u32, u32, u32)) {
+type Bbox = (u32, u32, u32, u32);
+
+fn corner(i: usize) -> ((u32, u32), Bbox, Bbox) {
     let doc = PdfDocument::parse(include_bytes!("fixtures/rotated-pages.pdf").to_vec()).unwrap();
     let (w, h, d) = render_page_rgba(&doc, i, 1.0).unwrap();
     let red = bbox(w, &d, |p| p[0] > 200 && p[1] < 60 && p[2] < 60).expect("red square visible");

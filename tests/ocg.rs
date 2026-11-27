@@ -28,10 +28,6 @@ mod ocg {
         [rgba[i], rgba[i + 1], rgba[i + 2]]
     }
 
-    fn is_near_black(p: [u8; 3]) -> bool {
-        p[0] < 40 && p[1] < 40 && p[2] < 40
-    }
-
     fn is_near_white(p: [u8; 3]) -> bool {
         p[0] > 220 && p[1] > 220 && p[2] > 220
     }

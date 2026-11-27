@@ -59,7 +59,7 @@ File naming: use the Rust module or feature name as scope (e.g. `parser-xref-202
 
 ```bash
 cargo fmt --check
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --target wasm32-unknown-unknown
 ```
