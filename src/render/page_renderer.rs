@@ -232,11 +232,27 @@ impl<'doc> PageRenderer<'doc> {
     /// Each pixel's alpha is multiplied by the mask value at the same canvas-local
     /// coordinates.  RGB channels are scaled by the same factor (premultiplied storage).
     fn apply_canvas_soft_mask(mask: &SoftMask, canvas: &mut PixmapBuffer) {
-        let data = canvas.inner.data_mut();
+        let (w, h) = (canvas.width, canvas.height);
+        Self::apply_canvas_soft_mask_region(mask, canvas, 0, 0, w, h);
+    }
+
+    /// Like [`apply_canvas_soft_mask`](Self::apply_canvas_soft_mask) but limited to
+    /// the pixel rectangle `x0..x1` x `y0..y1` (clamped to the canvas). The caller
+    /// guarantees the canvas is fully transparent outside it, where scaling by the
+    /// mask would be a no-op anyway.
+    fn apply_canvas_soft_mask_region(
+        mask: &SoftMask,
+        canvas: &mut PixmapBuffer,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) {
         let w = canvas.width;
-        let h = canvas.height;
-        for cy in 0..h {
-            for cx in 0..w {
+        let (x1, y1) = (x1.min(canvas.width), y1.min(canvas.height));
+        let data = canvas.inner.data_mut();
+        for cy in y0..y1 {
+            for cx in x0..x1 {
                 let idx = (cy * w + cx) as usize * 4;
                 if idx + 3 >= data.len() {
                     break;
@@ -248,6 +264,52 @@ impl<'doc> PageRenderer<'doc> {
                 data[idx + 3] = ((data[idx + 3] as u32 * m) / 255) as u8;
             }
         }
+    }
+
+    /// Draw a path object through the active soft mask. The object is painted into
+    /// a transparent scratch canvas, scaled by the mask and composited, all limited
+    /// to the path's device bounding box grown by `margin` px (anti-aliasing, stroke
+    /// width), because everything outside it stays transparent.
+    fn draw_path_masked(
+        &mut self,
+        path: &Path,
+        ctm: &Matrix,
+        margin: f64,
+        draw: impl FnOnce(&mut PixmapBuffer),
+    ) {
+        let (w, h, origin) = (self.canvas.width, self.canvas.height, self.canvas.origin);
+        let Ok(mut temp) = PixmapBuffer::new_transparent(w, h, origin) else {
+            draw(&mut self.canvas);
+            return;
+        };
+        draw(&mut temp);
+        let (bx0, by0, bx1, by1) = path_device_bbox(path, ctm);
+        let region = if bx0.is_finite() && by0.is_finite() && bx1.is_finite() && by1.is_finite() {
+            let m = margin + 2.0;
+            let clamp = |v: f64, max: u32| v.clamp(0.0, max as f64) as u32;
+            (
+                clamp((bx0 - m).floor(), w),
+                clamp((by0 - m).floor(), h),
+                clamp((bx1 + m).ceil(), w),
+                clamp((by1 + m).ceil(), h),
+            )
+        } else {
+            (0, 0, w, h)
+        };
+        if let Some(ref mask) = self.current_soft_mask {
+            Self::apply_canvas_soft_mask_region(
+                mask, &mut temp, region.0, region.1, region.2, region.3,
+            );
+        }
+        self.canvas.composite_over_region(
+            &temp,
+            1.0,
+            BlendMode::Normal,
+            region.0,
+            region.1,
+            region.2,
+            region.3,
+        );
     }
 
     /// Apply `mask` to `rgba` (straight/non-premultiplied RGBA, row-major) that
@@ -362,18 +424,11 @@ impl<'doc> OutputDevice for PageRenderer<'doc> {
         //           state.clip_path.len());
         //   }
         if self.current_soft_mask.is_some() {
-            let w = self.canvas.width;
-            let h = self.canvas.height;
-            let origin = self.canvas.origin;
-            if let Ok(mut temp) = PixmapBuffer::new_transparent(w, h, origin) {
-                stroke_path(path, state, &state.ctm, &mut temp);
-                if let Some(ref mask) = self.current_soft_mask {
-                    Self::apply_canvas_soft_mask(mask, &mut temp);
-                }
-                self.canvas.composite_over(&temp, 1.0, BlendMode::Normal);
-            } else {
-                stroke_path(path, state, &state.ctm, &mut self.canvas);
-            }
+            let ctm = state.ctm;
+            let lw_dev = state.line_width.abs()
+                * ctm.a.hypot(ctm.b).max(ctm.c.hypot(ctm.d))
+                * state.miter_limit.max(1.5);
+            self.draw_path_masked(path, &ctm, lw_dev, |c| stroke_path(path, state, &ctm, c));
         } else {
             stroke_path(path, state, &state.ctm, &mut self.canvas);
         }
@@ -393,18 +448,10 @@ impl<'doc> OutputDevice for PageRenderer<'doc> {
             return;
         }
         if self.current_soft_mask.is_some() {
-            let w = self.canvas.width;
-            let h = self.canvas.height;
-            let origin = self.canvas.origin;
-            if let Ok(mut temp) = PixmapBuffer::new_transparent(w, h, origin) {
-                fill_path_with_rule(path, state, rule, &state.ctm, &mut temp);
-                if let Some(ref mask) = self.current_soft_mask {
-                    Self::apply_canvas_soft_mask(mask, &mut temp);
-                }
-                self.canvas.composite_over(&temp, 1.0, BlendMode::Normal);
-            } else {
-                fill_path_with_rule(path, state, rule, &state.ctm, &mut self.canvas);
-            }
+            let ctm = state.ctm;
+            self.draw_path_masked(path, &ctm, 0.0, |c| {
+                fill_path_with_rule(path, state, rule, &ctm, c)
+            });
         } else {
             fill_path_with_rule(path, state, rule, &state.ctm, &mut self.canvas);
         }
@@ -1615,31 +1662,58 @@ impl<'doc> PageRenderer<'doc> {
             FillRule::NonZero => tiny_skia::FillRule::Winding,
             FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
         };
-        let transform = matrix_to_transform(&state.ctm);
 
-        // Rasterize shading into a temporary buffer
+        // Everything outside the path's device bounding box is discarded by the path
+        // mask below, so rasterise the shading only for that rectangle (grown by 2 px
+        // for anti-aliasing) instead of the whole canvas. `sub_ctm` shifts the CTM so
+        // sub-canvas pixel (x, y) evaluates the same point as canvas pixel (x+x0, y+y0).
         let w = self.canvas.width;
         let h = self.canvas.height;
-        let Ok(mut shading_buf) = PixmapBuffer::new_transparent(w, h, self.canvas.origin) else {
+        let (bx0, by0, bx1, by1) = path_device_bbox(path, &state.ctm);
+        let (x0, y0, x1, y1) =
+            if bx0.is_finite() && by0.is_finite() && bx1.is_finite() && by1.is_finite() {
+                let clamp = |v: f64, max: u32| v.clamp(0.0, max as f64) as u32;
+                (
+                    clamp((bx0 - 2.0).floor(), w),
+                    clamp((by0 - 2.0).floor(), h),
+                    clamp((bx1 + 2.0).ceil(), w),
+                    clamp((by1 + 2.0).ceil(), h),
+                )
+            } else {
+                (0, 0, w, h)
+            };
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (sw, sh) = (x1 - x0, y1 - y0);
+        let shift = Matrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: -(x0 as f64),
+            f: -(y0 as f64),
+        };
+        let sub_ctm = state.ctm.concat(&shift);
+        let Ok(mut sub_buf) = PixmapBuffer::new_transparent(sw, sh, self.canvas.origin) else {
             return;
         };
-        shading.rasterize(&state.ctm, &mut shading_buf);
+        shading.rasterize(&sub_ctm, &mut sub_buf);
 
-        // Apply the path as a clip mask: for each pixel, if it's inside the path
-        // keep the shading pixel, otherwise discard it.
+        // Apply the path as a mask: keep shading pixels where the path has coverage.
         let mut mask_pixmap =
-            tiny_skia::Pixmap::new(w, h).unwrap_or_else(|| tiny_skia::Pixmap::new(1, 1).unwrap());
+            tiny_skia::Pixmap::new(sw, sh).unwrap_or_else(|| tiny_skia::Pixmap::new(1, 1).unwrap());
         mask_pixmap.fill(tiny_skia::Color::TRANSPARENT);
         let white_paint = {
             let mut p = tiny_skia::Paint::default();
             p.set_color(tiny_skia::Color::WHITE);
             p
         };
-        mask_pixmap.fill_path(&sk_path, &white_paint, sk_rule, transform, None);
+        let sub_transform = matrix_to_transform(&sub_ctm);
+        mask_pixmap.fill_path(&sk_path, &white_paint, sk_rule, sub_transform, None);
 
-        // Mask the shading buffer: zero out pixels where mask alpha is 0
         let mask_data = mask_pixmap.data();
-        let shading_data = shading_buf.inner.data_mut();
+        let shading_data = sub_buf.inner.data_mut();
         for i in (0..shading_data.len()).step_by(4) {
             let mask_a = mask_data.get(i + 3).copied().unwrap_or(0);
             if mask_a == 0 {
@@ -1650,9 +1724,29 @@ impl<'doc> PageRenderer<'doc> {
             }
         }
 
-        // Composite the masked shading onto the main canvas
-        self.canvas
-            .composite_over(&shading_buf, state.fill_alpha, state.blend_mode);
+        // Place the sub-canvas into a canvas-sized transparent buffer and composite
+        // only that rectangle (calloc'd zero pages elsewhere are never touched).
+        let Ok(mut full) = PixmapBuffer::new_transparent(w, h, self.canvas.origin) else {
+            return;
+        };
+        {
+            let src = sub_buf.inner.data();
+            let dst = full.inner.data_mut();
+            for row in 0..sh as usize {
+                let d = ((y0 as usize + row) * w as usize + x0 as usize) * 4;
+                let sidx = row * sw as usize * 4;
+                dst[d..d + sw as usize * 4].copy_from_slice(&src[sidx..sidx + sw as usize * 4]);
+            }
+        }
+        self.canvas.composite_over_region(
+            &full,
+            state.fill_alpha,
+            state.blend_mode,
+            x0,
+            y0,
+            x1,
+            y1,
+        );
     }
 }
 

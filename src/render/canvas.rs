@@ -84,118 +84,143 @@ impl PixmapBuffer {
     /// Blend modes other than Normal follow ISO 32000-1 §11.3.5.
     /// Both buffers store premultiplied RGBA (tiny_skia convention).
     pub fn composite_over(&mut self, src: &PixmapBuffer, alpha: f64, blend_mode: BlendMode) {
+        let (w, h) = (self.width, self.height);
+        self.composite_over_region(src, alpha, blend_mode, 0, 0, w, h);
+    }
+
+    /// Like [`composite_over`](Self::composite_over) but only touches the pixel
+    /// rectangle `x0..x1` × `y0..y1` (clamped to the buffer). Pixels where `src` is
+    /// fully transparent are left unchanged by `composite_over`, so callers that know
+    /// `src` is empty outside a rectangle get identical output for far less work.
+    /// Both buffers must have the same dimensions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn composite_over_region(
+        &mut self,
+        src: &PixmapBuffer,
+        alpha: f64,
+        blend_mode: BlendMode,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    ) {
         let group_alpha = alpha.clamp(0.0, 1.0) as f32;
+        let w = self.width as usize;
+        let (x1, y1) = (x1.min(self.width), y1.min(self.height));
         let dst_data = self.inner.data_mut();
         let src_data = src.inner.data();
         let n = dst_data.len().min(src_data.len());
-        let mut i = 0;
-        while i + 3 < n {
-            let src_a_raw = src_data[i + 3] as f32 / 255.0;
-            let sa = src_a_raw * group_alpha;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y as usize * w + x as usize) * 4;
+                if i + 3 >= n {
+                    break;
+                }
+                let src_a_raw = src_data[i + 3] as f32 / 255.0;
+                let sa = src_a_raw * group_alpha;
 
-            if sa < 1.0 / 255.0 {
-                i += 4;
-                continue;
-            }
+                if sa < 1.0 / 255.0 {
+                    continue;
+                }
 
-            // Unpremultiply source to get straight RGB
-            let (sr, sg, sb) = if src_a_raw > 0.0 {
-                let inv = 1.0 / src_a_raw;
-                (
-                    (src_data[i] as f32 / 255.0) * inv,
-                    (src_data[i + 1] as f32 / 255.0) * inv,
-                    (src_data[i + 2] as f32 / 255.0) * inv,
-                )
-            } else {
-                (0.0, 0.0, 0.0)
-            };
-
-            let da = dst_data[i + 3] as f32 / 255.0;
-
-            // Unpremultiply destination to get straight RGB
-            let (dr, dg, db) = if da > 0.0 {
-                let inv = 1.0 / da;
-                (
-                    (dst_data[i] as f32 / 255.0) * inv,
-                    (dst_data[i + 1] as f32 / 255.0) * inv,
-                    (dst_data[i + 2] as f32 / 255.0) * inv,
-                )
-            } else {
-                (0.0, 0.0, 0.0)
-            };
-
-            // Apply blend mode on straight colors
-            let (br, bg, bb) = match blend_mode {
-                BlendMode::Multiply => (sr * dr, sg * dg, sb * db),
-                BlendMode::Screen => (sr + dr - sr * dr, sg + dg - sg * dg, sb + db - sb * db),
-                BlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
-                BlendMode::Lighten => (sr.max(dr), sg.max(dg), sb.max(db)),
-                BlendMode::Overlay => {
-                    // Overlay(Cb,Cs) == HardLight(Cs,Cb) — roles swapped.
+                // Unpremultiply source to get straight RGB
+                let (sr, sg, sb) = if src_a_raw > 0.0 {
+                    let inv = 1.0 / src_a_raw;
                     (
-                        blend_hard_light(sr, dr),
-                        blend_hard_light(sg, dg),
-                        blend_hard_light(sb, db),
+                        (src_data[i] as f32 / 255.0) * inv,
+                        (src_data[i + 1] as f32 / 255.0) * inv,
+                        (src_data[i + 2] as f32 / 255.0) * inv,
                     )
-                }
-                BlendMode::ColorDodge => (
-                    blend_color_dodge(dr, sr),
-                    blend_color_dodge(dg, sg),
-                    blend_color_dodge(db, sb),
-                ),
-                BlendMode::ColorBurn => (
-                    blend_color_burn(dr, sr),
-                    blend_color_burn(dg, sg),
-                    blend_color_burn(db, sb),
-                ),
-                BlendMode::HardLight => (
-                    blend_hard_light(dr, sr),
-                    blend_hard_light(dg, sg),
-                    blend_hard_light(db, sb),
-                ),
-                BlendMode::SoftLight => (
-                    blend_soft_light(dr, sr),
-                    blend_soft_light(dg, sg),
-                    blend_soft_light(db, sb),
-                ),
-                BlendMode::Difference => ((dr - sr).abs(), (dg - sg).abs(), (db - sb).abs()),
-                BlendMode::Exclusion => (
-                    dr + sr - 2.0 * dr * sr,
-                    dg + sg - 2.0 * dg * sg,
-                    db + sb - 2.0 * db * sb,
-                ),
-                BlendMode::Hue => {
-                    let c = set_sat((sr, sg, sb), sat((dr, dg, db)));
-                    set_lum(c, lum((dr, dg, db)))
-                }
-                BlendMode::Saturation => {
-                    let c = set_sat((dr, dg, db), sat((sr, sg, sb)));
-                    set_lum(c, lum((dr, dg, db)))
-                }
-                BlendMode::Color => set_lum((sr, sg, sb), lum((dr, dg, db))),
-                BlendMode::Luminosity => set_lum((dr, dg, db), lum((sr, sg, sb))),
-                BlendMode::Normal => (sr, sg, sb),
-            };
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
 
-            // Porter-Duff source-over in straight space
-            let inv_sa = 1.0 - sa;
-            let out_a = sa + da * inv_sa;
-            let (out_r, out_g, out_b) = if out_a > 0.0 {
-                (
-                    (br * sa + dr * da * inv_sa) / out_a,
-                    (bg * sa + dg * da * inv_sa) / out_a,
-                    (bb * sa + db * da * inv_sa) / out_a,
-                )
-            } else {
-                (0.0, 0.0, 0.0)
-            };
+                let da = dst_data[i + 3] as f32 / 255.0;
 
-            // Write back as premultiplied RGBA
-            dst_data[i] = (out_r * out_a * 255.0).clamp(0.0, 255.0) as u8;
-            dst_data[i + 1] = (out_g * out_a * 255.0).clamp(0.0, 255.0) as u8;
-            dst_data[i + 2] = (out_b * out_a * 255.0).clamp(0.0, 255.0) as u8;
-            dst_data[i + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
-            i += 4;
+                // Unpremultiply destination to get straight RGB
+                let (dr, dg, db) = if da > 0.0 {
+                    let inv = 1.0 / da;
+                    (
+                        (dst_data[i] as f32 / 255.0) * inv,
+                        (dst_data[i + 1] as f32 / 255.0) * inv,
+                        (dst_data[i + 2] as f32 / 255.0) * inv,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+
+                // Apply blend mode on straight colors
+                let (br, bg, bb) = match blend_mode {
+                    BlendMode::Multiply => (sr * dr, sg * dg, sb * db),
+                    BlendMode::Screen => (sr + dr - sr * dr, sg + dg - sg * dg, sb + db - sb * db),
+                    BlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
+                    BlendMode::Lighten => (sr.max(dr), sg.max(dg), sb.max(db)),
+                    BlendMode::Overlay => {
+                        // Overlay(Cb,Cs) == HardLight(Cs,Cb) — roles swapped.
+                        (
+                            blend_hard_light(sr, dr),
+                            blend_hard_light(sg, dg),
+                            blend_hard_light(sb, db),
+                        )
+                    }
+                    BlendMode::ColorDodge => (
+                        blend_color_dodge(dr, sr),
+                        blend_color_dodge(dg, sg),
+                        blend_color_dodge(db, sb),
+                    ),
+                    BlendMode::ColorBurn => (
+                        blend_color_burn(dr, sr),
+                        blend_color_burn(dg, sg),
+                        blend_color_burn(db, sb),
+                    ),
+                    BlendMode::HardLight => (
+                        blend_hard_light(dr, sr),
+                        blend_hard_light(dg, sg),
+                        blend_hard_light(db, sb),
+                    ),
+                    BlendMode::SoftLight => (
+                        blend_soft_light(dr, sr),
+                        blend_soft_light(dg, sg),
+                        blend_soft_light(db, sb),
+                    ),
+                    BlendMode::Difference => ((dr - sr).abs(), (dg - sg).abs(), (db - sb).abs()),
+                    BlendMode::Exclusion => (
+                        dr + sr - 2.0 * dr * sr,
+                        dg + sg - 2.0 * dg * sg,
+                        db + sb - 2.0 * db * sb,
+                    ),
+                    BlendMode::Hue => {
+                        let c = set_sat((sr, sg, sb), sat((dr, dg, db)));
+                        set_lum(c, lum((dr, dg, db)))
+                    }
+                    BlendMode::Saturation => {
+                        let c = set_sat((dr, dg, db), sat((sr, sg, sb)));
+                        set_lum(c, lum((dr, dg, db)))
+                    }
+                    BlendMode::Color => set_lum((sr, sg, sb), lum((dr, dg, db))),
+                    BlendMode::Luminosity => set_lum((dr, dg, db), lum((sr, sg, sb))),
+                    BlendMode::Normal => (sr, sg, sb),
+                };
+
+                // Porter-Duff source-over in straight space
+                let inv_sa = 1.0 - sa;
+                let out_a = sa + da * inv_sa;
+                let (out_r, out_g, out_b) = if out_a > 0.0 {
+                    (
+                        (br * sa + dr * da * inv_sa) / out_a,
+                        (bg * sa + dg * da * inv_sa) / out_a,
+                        (bb * sa + db * da * inv_sa) / out_a,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+
+                // Write back as premultiplied RGBA
+                dst_data[i] = (out_r * out_a * 255.0).clamp(0.0, 255.0) as u8;
+                dst_data[i + 1] = (out_g * out_a * 255.0).clamp(0.0, 255.0) as u8;
+                dst_data[i + 2] = (out_b * out_a * 255.0).clamp(0.0, 255.0) as u8;
+                dst_data[i + 3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
+            }
         }
     }
 
@@ -353,6 +378,28 @@ fn set_sat(c: (f32, f32, f32), s: f32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_region_matches_full_when_src_empty_outside() {
+        let origin = TileOrigin { x: 0, y: 0 };
+        let mut src = PixmapBuffer::new_transparent(20, 20, origin).unwrap();
+        // Semi-transparent red block at x 5..10, y 6..12.
+        for y in 6..12usize {
+            for x in 5..10usize {
+                let i = (y * 20 + x) * 4;
+                src.inner.data_mut()[i..i + 4].copy_from_slice(&[100, 0, 0, 128]);
+            }
+        }
+        let mut full = PixmapBuffer::new(20, 20).unwrap();
+        let mut region = PixmapBuffer::new(20, 20).unwrap();
+        full.composite_over(&src, 0.8, BlendMode::Normal);
+        region.composite_over_region(&src, 0.8, BlendMode::Normal, 5, 6, 10, 12);
+        assert_eq!(full.data(), region.data());
+        // A region that excludes the block leaves the destination untouched.
+        let mut none = PixmapBuffer::new(20, 20).unwrap();
+        none.composite_over_region(&src, 0.8, BlendMode::Normal, 0, 0, 4, 4);
+        assert_eq!(none.data(), PixmapBuffer::new(20, 20).unwrap().data());
+    }
 
     #[test]
     fn test_new_canvas_is_white() {
