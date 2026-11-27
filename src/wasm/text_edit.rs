@@ -2508,7 +2508,11 @@ mod tests {
         use std::path::PathBuf;
 
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Group-3.pdf");
-        let bytes = std::fs::read(&path).expect("Group-3.pdf fixture");
+        // Group-3.pdf is excluded from the packaged crate (Cargo.toml `include`); skip there.
+        let Ok(bytes) = std::fs::read(&path) else {
+            eprintln!("skipping: {} not present (packaged crate)", path.display());
+            return;
+        };
         let mut editor = WasmEditor::open(&bytes).expect("open");
 
         // FULL-REBUILD: builds the block model for page 0.
@@ -2549,7 +2553,11 @@ mod tests {
         use std::path::PathBuf;
 
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/Group-3.pdf");
-        let bytes = std::fs::read(&path).expect("Group-3.pdf fixture");
+        // Group-3.pdf is excluded from the packaged crate (Cargo.toml `include`); skip there.
+        let Ok(bytes) = std::fs::read(&path) else {
+            eprintln!("skipping: {} not present (packaged crate)", path.display());
+            return;
+        };
         let mut editor = WasmEditor::open(&bytes).expect("open");
         editor.text_edit_enter(0).expect("enter");
 

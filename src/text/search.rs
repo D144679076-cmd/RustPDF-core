@@ -571,11 +571,14 @@ mod tests {
 
     #[test]
     fn search_rect_height_scaled() {
-        let data = std::fs::read(concat!(
+        // Unit_1.pdf is excluded from the packaged crate (Cargo.toml `include`); skip there.
+        let Ok(data) = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/Unit_1.pdf"
-        ))
-        .unwrap();
+        )) else {
+            eprintln!("skipping: Unit_1.pdf not present (packaged crate)");
+            return;
+        };
         let doc = PdfDocument::parse(data).unwrap();
         let page_dict = Catalog::from_document(&doc)
             .unwrap()
@@ -666,11 +669,14 @@ mod tests {
         // Slide title: Tf 327.68 scaled by Tm to 30 pt. Words must be clustered
         // by page-space size (not raw Tf) so "Macroeconomics" is its own word,
         // and its rect must be ~30 pt tall and ~245 pt wide, at the title line.
-        let data = std::fs::read(concat!(
+        // Unit_1.pdf is excluded from the packaged crate (Cargo.toml `include`); skip there.
+        let Ok(data) = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/Unit_1.pdf"
-        ))
-        .unwrap();
+        )) else {
+            eprintln!("skipping: Unit_1.pdf not present (packaged crate)");
+            return;
+        };
         let doc = PdfDocument::parse(data).unwrap();
         let r = search_page(&doc, 0, "Macroeconomics", true).unwrap();
         let title = r
