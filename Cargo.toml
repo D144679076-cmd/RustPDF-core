@@ -37,6 +37,8 @@ include = [
     # Small fixtures that `src/` unit tests read via include_bytes!/CARGO_MANIFEST_DIR
     # (the three multi-MB sample PDFs and ref/ renders are left out).
     "/tests/fixtures/*.*",
+    # Tiny RSA known-answer vectors pulled in by include_bytes! in src/signatures/rsa_ops.rs.
+    "/tests/fixtures/rsa_kat/*",
     "!/tests/fixtures/Unit_1.pdf",
     "!/tests/fixtures/Group-3.pdf",
     "!/tests/fixtures/Laspeyres_and_Paasche.pdf",

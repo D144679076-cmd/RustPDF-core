@@ -428,14 +428,21 @@ mod tests {
         );
     }
 
-    fn vi_doc() -> PdfDocument {
-        let data = include_bytes!("../../tests/fixtures/vi/tieng-viet.pdf").to_vec();
-        PdfDocument::parse(data).unwrap()
+    /// Vietnamese fixture, or `None` when absent (excluded from the packaged crate).
+    fn vi_doc() -> Option<PdfDocument> {
+        let Ok(data) = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/vi/tieng-viet.pdf"
+        )) else {
+            eprintln!("skipping: vi/tieng-viet.pdf not present (packaged crate)");
+            return None;
+        };
+        Some(PdfDocument::parse(data).unwrap())
     }
 
     #[test]
     fn search_vi_viet_hits_all_valid_json() {
-        let doc = vi_doc();
+        let Some(doc) = vi_doc() else { return };
         let hits = search_document(&doc, "Việt", true).unwrap();
         eprintln!("viet hits = {}", hits.len());
         assert_eq!(hits.len(), 285);
@@ -451,7 +458,7 @@ mod tests {
 
     #[test]
     fn search_vi_case_insensitive() {
-        let doc = vi_doc();
+        let Some(doc) = vi_doc() else { return };
         let a = search_document(&doc, "VIỆT", false).unwrap().len();
         let b = search_document(&doc, "việt", false).unwrap().len();
         let c = search_document(&doc, "Việt", false).unwrap().len();
@@ -463,7 +470,7 @@ mod tests {
 
     #[test]
     fn search_query_starting_with_multibyte_no_panic() {
-        let doc = vi_doc();
+        let Some(doc) = vi_doc() else { return };
         for q in ["ệ", "ư", "đ", "Đ", "ệt"] {
             let _ = search_document(&doc, q, true).unwrap();
             let _ = search_document(&doc, q, false).unwrap();
@@ -474,7 +481,7 @@ mod tests {
     #[cfg(feature = "search")]
     #[test]
     fn search_regex_multibyte_no_panic() {
-        let doc = vi_doc();
+        let Some(doc) = vi_doc() else { return };
         let r = search_document_regex(&doc, "ệ", true).unwrap();
         assert!(!r.is_empty());
         for h in &r {
