@@ -98,6 +98,9 @@ console_error_panic_hook = { version = "0.1", optional = true }
 rquickjs = { version = "0.6", optional = true, features = ["bindgen", "classes", "properties"] }
 # Pure-Rust, WASM-compatible regex engine. Used by the Pro-tier regex search feature.
 regex = { version = "1", optional = true, default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+# NFC / NFD tables for Unicode-normalised and diacritic-insensitive search (G2-1/G2-2).
+# Pure Rust, no_std-capable, WASM-safe (R2). Pulled in by the `search` feature only.
+unicode-normalization = { version = "0.1", optional = true, default-features = false, features = ["std"] }
 # REST API server (Enterprise feature, native only).
 axum = { version = "0.7", optional = true, features = ["multipart"] }
 tokio = { version = "1", optional = true, features = ["full"] }
@@ -140,7 +143,7 @@ signatures = ["dep:rsa", "dep:x509-cert", "dep:sha1", "crypto", "writer"]
 # MPL-2.0, ~200 KB) for RFC 5280 path validation. Implies `signatures`.
 trust-roots = ["signatures"]
 js-actions = ["dep:rquickjs", "dep:js-sys", "dep:wasm-bindgen"]
-search = ["dep:regex"]
+search = ["dep:regex", "dep:unicode-normalization"]
 # Bundled Adobe predefined CID CMaps (~780 KB gzipped blobs). Included by
 # `render` and `wasm-viewer`; off for wasm-core to keep binary size down.
 cmaps = []

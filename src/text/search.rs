@@ -8,6 +8,7 @@ use crate::document::catalog::Catalog;
 use crate::document::page::Page;
 use crate::error::Result;
 use crate::parser::objects::PdfDocument;
+use crate::text::fold::{fold, fold_str, FoldOpts};
 use crate::text::{TextExtractor, TextWord};
 
 /// A single text-search match: page location and bounding rectangle.
@@ -21,14 +22,81 @@ pub struct SearchResult {
     pub bounds: [f64; 4],
 }
 
+/// Options for plain-text and regex search.
+///
+/// Prefer the `*_with` functions with this struct; the positional
+/// `search_document(doc, query, case_sensitive)` forms remain for
+/// compatibility and use `ignore_diacritics = false`.
+///
+/// Matching is always Unicode-normalisation insensitive (NFC vs NFD text and
+/// queries compare equal; needs the `search` feature, otherwise text is
+/// compared as-is). Folding rules: see [`crate::text::fold`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// Exact-case matching when `true`, case-insensitive when `false`.
+    pub case_sensitive: bool,
+    /// Ignore diacritics: `Viet` matches `Việt`, `duong` matches `đường`.
+    /// Off (exact) by default. Needs the `search` feature; without it the
+    /// flag has no effect.
+    pub ignore_diacritics: bool,
+}
+
+impl Default for SearchOptions {
+    /// Case-insensitive (matching the SDK default), diacritics significant.
+    fn default() -> Self {
+        Self {
+            case_sensitive: false,
+            ignore_diacritics: false,
+        }
+    }
+}
+
+impl SearchOptions {
+    /// Options with the given case sensitivity and diacritics significant.
+    pub fn new(case_sensitive: bool) -> Self {
+        Self {
+            case_sensitive,
+            ignore_diacritics: false,
+        }
+    }
+
+    /// Same options with diacritic-insensitive matching switched on or off.
+    pub fn with_ignore_diacritics(mut self, on: bool) -> Self {
+        self.ignore_diacritics = on;
+        self
+    }
+
+    fn fold_opts(&self) -> FoldOpts {
+        FoldOpts {
+            lower: !self.case_sensitive,
+            strip: self.ignore_diacritics,
+        }
+    }
+}
+
 /// Search every page of `doc` for occurrences of `query`.
 ///
 /// Returns one [`SearchResult`] per match instance across all pages, in
 /// page order. Set `case_sensitive` to `false` for case-insensitive matching.
+/// Equivalent to [`search_document_with`] with diacritics significant.
 pub fn search_document(
     doc: &PdfDocument,
     query: &str,
     case_sensitive: bool,
+) -> Result<Vec<SearchResult>> {
+    search_document_with(doc, query, &SearchOptions::new(case_sensitive))
+}
+
+/// Search every page of `doc` for `query` using `opts`.
+///
+/// Returns one [`SearchResult`] per match across all pages, in page order.
+/// An empty query, or one that folds to empty (e.g. only combining marks with
+/// `ignore_diacritics`), yields no matches. `SearchResult::text` is always the
+/// original page text, never the folded text.
+pub fn search_document_with(
+    doc: &PdfDocument,
+    query: &str,
+    opts: &SearchOptions,
 ) -> Result<Vec<SearchResult>> {
     if query.is_empty() {
         return Ok(Vec::new());
@@ -37,24 +105,35 @@ pub fn search_document(
     let page_count = catalog.page_count;
     let mut results = Vec::new();
     for i in 0..page_count {
-        results.extend(search_page(doc, i, query, case_sensitive)?);
+        results.extend(search_page_with(doc, i, query, opts)?);
     }
     Ok(results)
 }
 
 /// Search a single page (0-based `page_index`) of `doc` for all occurrences
-/// of `query`.
+/// of `query`. Equivalent to [`search_page_with`] with diacritics significant.
 ///
 /// Text is reconstructed by joining words with spaces. Each match spans the
 /// union of the matched portions of the words it overlaps. When a query
 /// touches only part of a word, the bounding box covers just that fraction of
-/// the word's width (approximated by char count), so a short query does not
+/// the word's width (per-char advances when known), so a short query does not
 /// highlight an entire merged word.
 pub fn search_page(
     doc: &PdfDocument,
     page_index: usize,
     query: &str,
     case_sensitive: bool,
+) -> Result<Vec<SearchResult>> {
+    search_page_with(doc, page_index, query, &SearchOptions::new(case_sensitive))
+}
+
+/// Search one page (0-based `page_index`) for `query` using `opts`.
+/// See [`search_document_with`].
+pub fn search_page_with(
+    doc: &PdfDocument,
+    page_index: usize,
+    query: &str,
+    opts: &SearchOptions,
 ) -> Result<Vec<SearchResult>> {
     if query.is_empty() {
         return Ok(Vec::new());
@@ -66,7 +145,7 @@ pub fn search_page(
     let extractor = TextExtractor::extract_from_page(doc, &page)?;
     let words = extractor.words();
 
-    Ok(find_matches(&words, page_index, query, case_sensitive))
+    Ok(find_matches(&words, page_index, query, opts))
 }
 
 /// Find all matches of `query` in the joined text of `words`.
@@ -74,21 +153,19 @@ fn find_matches(
     words: &[TextWord],
     page_index: usize,
     query: &str,
-    case_sensitive: bool,
+    opts: &SearchOptions,
 ) -> Vec<SearchResult> {
     // Build a concatenated string with space separators, recording where
     // each word starts (byte offset) so match positions map back to words.
     let (full_text, word_starts) = join_words(words);
 
-    // Case-insensitive search runs on the lowercased text. Lowercasing can
-    // change byte length (`İ` -> `i̇`), so keep a map from folded byte offsets
-    // back to offsets in `full_text`, which is what `word_starts` indexes.
-    let (haystack, fold_map, needle) = if case_sensitive {
-        (full_text.clone(), None, query.to_owned())
-    } else {
-        let (h, m) = fold_with_map(&full_text);
-        (h, Some(m), query.to_lowercase())
-    };
+    // Both sides are folded (NFC, optional case/diacritics). Folding can
+    // change byte length, so keep a map from folded offsets back to whole
+    // clusters of `full_text`, which is what `word_starts` indexes.
+    let fo = opts.fold_opts();
+    let folded = fold(&full_text, fo);
+    let needle = fold_str(query, fo);
+    let haystack = folded.text.as_str();
     if needle.is_empty() {
         return Vec::new();
     }
@@ -99,10 +176,7 @@ fn find_matches(
     while let Some(pos) = haystack[search_from..].find(&needle) {
         let abs_pos = search_from + pos;
         let match_end = abs_pos + needle.len();
-        let (o_start, o_end) = match &fold_map {
-            Some(m) => fold_range_to_orig(&full_text, m, abs_pos, match_end),
-            None => (abs_pos, match_end),
-        };
+        let (o_start, o_end) = folded.orig_range(abs_pos, match_end);
 
         if let Some(r) = match_result(words, &word_starts, page_index, o_start, o_end) {
             results.push(r);
@@ -131,35 +205,6 @@ fn join_words(words: &[TextWord]) -> (String, Vec<usize>) {
         full_text.push(' ');
     }
     (full_text, starts)
-}
-
-/// Lowercase `s` char by char. Returns the folded string and a map with one
-/// entry per folded byte (plus one for the end) giving the byte offset of the
-/// source char in `s` that produced it.
-fn fold_with_map(s: &str) -> (String, Vec<usize>) {
-    let mut folded = String::with_capacity(s.len());
-    let mut map: Vec<usize> = Vec::with_capacity(s.len() + 1);
-    for (i, c) in s.char_indices() {
-        let before = folded.len();
-        folded.extend(c.to_lowercase());
-        map.resize(map.len() + (folded.len() - before), i);
-    }
-    map.push(s.len());
-    (folded, map)
-}
-
-/// Convert a folded byte range back to a byte range of the original string.
-/// An end falling inside one char's lowercase expansion rounds up to the end
-/// of that source char.
-fn fold_range_to_orig(orig: &str, map: &[usize], start: usize, end: usize) -> (usize, usize) {
-    let o_start = map[start];
-    let o_end = if end < map.len() - 1 && end > 0 && map[end] == map[end - 1] {
-        let from = map[end];
-        from + orig[from..].chars().next().map_or(0, |c| c.len_utf8())
-    } else {
-        map[end]
-    };
-    (o_start, o_end.max(o_start))
 }
 
 /// Rectangle `[x1, y1, x2, y2]` for bytes `[m_start, m_end)` of `word.text`
@@ -248,27 +293,37 @@ fn match_result(
 ///
 /// Returns one [`SearchResult`] per match in page order. Requires the `search`
 /// feature (available on every license tier). Returns an error when `pattern` is not a
-/// valid regex.
+/// valid regex. Equivalent to [`search_document_regex_with`] with diacritics
+/// significant.
 #[cfg(feature = "search")]
 pub fn search_document_regex(
     doc: &PdfDocument,
     pattern: &str,
     case_sensitive: bool,
 ) -> crate::error::Result<Vec<SearchResult>> {
-    use regex::RegexBuilder;
-    let re = RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .map_err(|e| {
-            crate::error::PdfError::invalid_structure(Box::leak(
-                format!("invalid regex: {e}").into_boxed_str(),
-            ))
-        })?;
+    search_document_regex_with(doc, pattern, &SearchOptions::new(case_sensitive))
+}
+
+/// Regex search over every page using `opts`.
+///
+/// The page text is NFC-normalised before matching, and the pattern is
+/// normalised the same way, so `ệ` in a pattern matches NFD text.
+/// `ignore_diacritics` strips diacritics from both page text and pattern
+/// (character classes such as `[à-ü]` are stripped too, so avoid accented
+/// literals/ranges when it is on). Case-insensitivity uses the regex engine's
+/// own case folding. Matches map back to whole original clusters.
+#[cfg(feature = "search")]
+pub fn search_document_regex_with(
+    doc: &PdfDocument,
+    pattern: &str,
+    opts: &SearchOptions,
+) -> crate::error::Result<Vec<SearchResult>> {
+    let re = build_regex(pattern, opts)?;
     let catalog = Catalog::from_document(doc)?;
     let page_count = catalog.page_count;
     let mut results = Vec::new();
     for i in 0..page_count {
-        results.extend(search_page_regex_inner(doc, i, &re)?);
+        results.extend(search_page_regex_inner(doc, i, &re, opts)?);
     }
     Ok(results)
 }
@@ -284,16 +339,44 @@ pub fn search_page_regex(
     pattern: &str,
     case_sensitive: bool,
 ) -> crate::error::Result<Vec<SearchResult>> {
+    search_page_regex_with(
+        doc,
+        page_index,
+        pattern,
+        &SearchOptions::new(case_sensitive),
+    )
+}
+
+/// Regex search over one page using `opts`; see [`search_document_regex_with`].
+#[cfg(feature = "search")]
+pub fn search_page_regex_with(
+    doc: &PdfDocument,
+    page_index: usize,
+    pattern: &str,
+    opts: &SearchOptions,
+) -> crate::error::Result<Vec<SearchResult>> {
+    let re = build_regex(pattern, opts)?;
+    search_page_regex_inner(doc, page_index, &re, opts)
+}
+
+#[cfg(feature = "search")]
+fn build_regex(pattern: &str, opts: &SearchOptions) -> crate::error::Result<regex::Regex> {
     use regex::RegexBuilder;
-    let re = RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
+    let pat = fold_str(
+        pattern,
+        FoldOpts {
+            lower: false,
+            strip: opts.ignore_diacritics,
+        },
+    );
+    RegexBuilder::new(&pat)
+        .case_insensitive(!opts.case_sensitive)
         .build()
         .map_err(|e| {
             crate::error::PdfError::invalid_structure(Box::leak(
                 format!("invalid regex: {e}").into_boxed_str(),
             ))
-        })?;
-    search_page_regex_inner(doc, page_index, &re)
+        })
 }
 
 #[cfg(feature = "search")]
@@ -301,6 +384,7 @@ fn search_page_regex_inner(
     doc: &PdfDocument,
     page_index: usize,
     re: &regex::Regex,
+    opts: &SearchOptions,
 ) -> crate::error::Result<Vec<SearchResult>> {
     let catalog = Catalog::from_document(doc)?;
     let page_dict = catalog.get_page_dict(doc, page_index)?;
@@ -309,9 +393,17 @@ fn search_page_regex_inner(
     let words = extractor.words();
 
     let (full_text, word_starts) = join_words(&words);
+    let folded = fold(
+        &full_text,
+        FoldOpts {
+            lower: false,
+            strip: opts.ignore_diacritics,
+        },
+    );
     let mut results = Vec::new();
-    for m in re.find_iter(&full_text) {
-        if let Some(r) = match_result(&words, &word_starts, page_index, m.start(), m.end()) {
+    for m in re.find_iter(&folded.text) {
+        let (o_start, o_end) = folded.orig_range(m.start(), m.end());
+        if let Some(r) = match_result(&words, &word_starts, page_index, o_start, o_end) {
             results.push(r);
         }
     }
@@ -321,6 +413,10 @@ fn search_page_regex_inner(
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[path = "search_norm_tests.rs"]
+mod norm_tests;
 
 #[cfg(test)]
 mod tests {
@@ -561,22 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn lowercase_fold_maps_offsets_inside_word() {
-        // Directly exercise the fold helper with length-changing chars.
-        let (folded, map) = fold_with_map("İx ẞy");
-        // 'İ' lowercases to "i\u{307}" (3 bytes vs 2); map must send every
-        // folded byte back to a valid original char boundary.
-        let orig = "İx ẞy";
-        for (fi, _) in folded.char_indices() {
-            let o = map[fi];
-            assert!(orig.is_char_boundary(o), "fold idx {fi} -> {o}");
-        }
-        assert_eq!(map[folded.len()], orig.len());
-        let pos = folded.find('y').unwrap();
-        assert_eq!(&orig[map[pos]..], "y");
-    }
-
-    #[test]
     fn search_rect_height_scaled() {
         // Unit_1.pdf is excluded from the packaged crate (Cargo.toml `include`); skip there.
         let Ok(data) = std::fs::read(concat!(
@@ -655,16 +735,16 @@ mod tests {
             mk("target", 80.0),
             mk("ẞtail", 150.0),
         ];
-        let r = find_matches(&words, 0, "TARGET", false);
+        let r = find_matches(&words, 0, "TARGET", &SearchOptions::new(false));
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "target");
         assert!(r[0].bounds[0] >= 80.0 - 1e-6 && r[0].bounds[2] <= 140.0 + 1e-6);
-        let r = find_matches(&words, 0, "TAIL", false);
+        let r = find_matches(&words, 0, "TAIL", &SearchOptions::new(false));
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "ẞtail");
         assert!(r[0].bounds[0] >= 150.0 - 1e-6 && r[0].bounds[2] <= 200.0 + 1e-6);
         // Query matching only part of a length-changing char's expansion.
-        let r = find_matches(&words, 0, "i", false);
+        let r = find_matches(&words, 0, "i", &SearchOptions::new(false));
         assert!(!r.is_empty());
         for h in &r {
             assert!(h.bounds[2] >= h.bounds[0]);

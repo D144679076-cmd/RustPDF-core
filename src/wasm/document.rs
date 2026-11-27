@@ -4,6 +4,27 @@ use wasm_bindgen::prelude::*;
 
 use super::{json_opt_str, json_str, outline_to_json};
 
+/// Serialise search results as a JSON array (`page_index`, `text`, `bounds`).
+fn search_results_json(results: &[crate::text::SearchResult]) -> String {
+    let mut json = String::from("[");
+    for (i, r) in results.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!(
+            r#"{{"page_index":{},"text":{},"bounds":[{},{},{},{}]}}"#,
+            r.page_index,
+            json_str(&r.text),
+            r.bounds[0],
+            r.bounds[1],
+            r.bounds[2],
+            r.bounds[3],
+        ));
+    }
+    json.push(']');
+    json
+}
+
 // ---------------------------------------------------------------------------
 // WasmDocument — load and inspect a PDF
 // ---------------------------------------------------------------------------
@@ -387,6 +408,50 @@ impl WasmDocument {
         }
         json.push(']');
         Ok(json)
+    }
+
+    /// Search all pages for `query` with explicit options.
+    ///
+    /// Same JSON shape as [`search_text`]. `case_sensitive` selects exact-case
+    /// matching; `ignore_diacritics` folds accents (`Viet` matches `Việt`,
+    /// `duong` matches `đường`). Both forms are NFC/NFD insensitive.
+    pub fn search_text_opts(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        ignore_diacritics: bool,
+    ) -> Result<String, JsError> {
+        #[cfg(feature = "crypto")]
+        super::check_permission(&self.doc, |p| p.can_copy_text, "copy_text")?;
+        let opts = crate::text::SearchOptions {
+            case_sensitive,
+            ignore_diacritics,
+        };
+        let results = crate::text::search_document_with(&self.doc, query, &opts)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(search_results_json(&results))
+    }
+
+    /// Regex search with explicit options; see [`search_text_regex`].
+    ///
+    /// `ignore_diacritics` strips accents from page text and pattern before
+    /// matching. Returns an error when `pattern` is an invalid regex.
+    #[cfg(feature = "search")]
+    pub fn search_text_regex_opts(
+        &self,
+        pattern: &str,
+        case_sensitive: bool,
+        ignore_diacritics: bool,
+    ) -> Result<String, JsError> {
+        #[cfg(feature = "crypto")]
+        super::check_permission(&self.doc, |p| p.can_copy_text, "copy_text")?;
+        let opts = crate::text::SearchOptions {
+            case_sensitive,
+            ignore_diacritics,
+        };
+        let results = crate::text::search_document_regex_with(&self.doc, pattern, &opts)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(search_results_json(&results))
     }
 
     /// Search all pages for matches of the regex `pattern`.

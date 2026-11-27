@@ -11,6 +11,7 @@ pub mod bidi;
 pub mod columns;
 pub mod dehyphenate;
 pub mod extractor;
+pub mod fold;
 pub mod layout;
 pub mod rotated;
 pub mod search;
@@ -21,6 +22,11 @@ pub use dehyphenate::dehyphenate;
 pub use extractor::TextExtractor;
 pub use layout::{TextBlock, TextLine, TextWord};
 pub use rotated::{group_rotated, orientation, OTHER};
-pub use search::{search_document, search_page, SearchResult};
+pub use search::{
+    search_document, search_document_with, search_page, search_page_with, SearchOptions,
+    SearchResult,
+};
 #[cfg(feature = "search")]
-pub use search::{search_document_regex, search_page_regex};
+pub use search::{
+    search_document_regex, search_document_regex_with, search_page_regex, search_page_regex_with,
+};
