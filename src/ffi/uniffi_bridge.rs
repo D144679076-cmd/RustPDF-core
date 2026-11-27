@@ -52,7 +52,7 @@ impl From<crate::error::PdfError> for PdfError {
     fn from(e: crate::error::PdfError) -> Self {
         match e {
             crate::error::PdfError::Encrypted { .. } => PdfError::Encrypted,
-            crate::error::PdfError::WriteError { message } => PdfError::WriteError { message },
+            crate::error::PdfError::WriteError { message, .. } => PdfError::WriteError { message },
             crate::error::PdfError::LicenseRequired { .. } => PdfError::LicenseRequired,
             other => PdfError::ParseError {
                 message: other.to_string(),

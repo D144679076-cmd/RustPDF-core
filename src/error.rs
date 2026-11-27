@@ -69,6 +69,9 @@ pub enum PdfError {
     /// A serialization or write operation failed.
     #[error("Write error: {message}")]
     WriteError {
+        /// Byte offset in the output where the failure occurred, or 0 when the
+        /// failure is not tied to a position (the common case for write errors).
+        offset: usize,
         /// Human-readable description of the write failure.
         message: String,
     },
@@ -76,6 +79,9 @@ pub enum PdfError {
     /// A structural constraint was violated during editing.
     #[error("Invalid structure: {message}")]
     InvalidStructure {
+        /// Byte offset of the offending object in the source file, or 0 when the
+        /// violation is not tied to a position (e.g. an API-level precondition).
+        offset: usize,
         /// Description of the violated constraint.
         message: String,
     },
@@ -90,6 +96,9 @@ pub enum PdfError {
         indefinite_article(required)
     )]
     LicenseRequired {
+        /// Always 0: a tier check is not tied to a position in any input. Present
+        /// so every `PdfError` variant carries a byte offset (R7).
+        offset: usize,
         /// The name of the feature that requires a higher tier.
         feature: &'static str,
         /// Name of the lowest tier that unlocks the feature (`"Pro"` or `"Enterprise"`).
@@ -199,16 +208,18 @@ impl PdfError {
         }
     }
 
-    /// Create a write/serialization error.
+    /// Create a write/serialization error (byte offset 0: not tied to a position).
     pub fn write_error(message: impl Into<String>) -> Self {
         PdfError::WriteError {
+            offset: 0,
             message: message.into(),
         }
     }
 
-    /// Create an invalid-structure error.
+    /// Create an invalid-structure error (byte offset 0: not tied to a position).
     pub fn invalid_structure(message: impl Into<String>) -> Self {
         PdfError::InvalidStructure {
+            offset: 0,
             message: message.into(),
         }
     }
@@ -222,5 +233,33 @@ fn indefinite_article(word: &str) -> &'static str {
     match word.chars().next() {
         Some('A' | 'E' | 'I' | 'O' | 'U' | 'a' | 'e' | 'i' | 'o' | 'u') => "an",
         _ => "a",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positionless_variants_carry_zero_offset_and_stable_display() {
+        match PdfError::write_error("x") {
+            PdfError::WriteError { offset, .. } => assert_eq!(offset, 0),
+            other => panic!("unexpected {other:?}"),
+        }
+        match PdfError::invalid_structure("y") {
+            PdfError::InvalidStructure { offset, .. } => assert_eq!(offset, 0),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(PdfError::write_error("x").to_string(), "Write error: x");
+        assert_eq!(
+            PdfError::invalid_structure("y").to_string(),
+            "Invalid structure: y"
+        );
+        let e = PdfError::LicenseRequired {
+            offset: 0,
+            feature: "merge",
+            required: "Pro",
+        };
+        assert_eq!(e.to_string(), "feature 'merge' requires a Pro license");
     }
 }

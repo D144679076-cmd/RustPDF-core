@@ -315,6 +315,7 @@ fn require_free_tier_blocks_pro_feature() {
     assert!(matches!(
         r,
         Err(PdfError::LicenseRequired {
+            offset: 0,
             feature: "f",
             required: "Pro"
         })

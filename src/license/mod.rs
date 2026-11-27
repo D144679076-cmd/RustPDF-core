@@ -301,6 +301,7 @@ fn check_tier(current: Tier, min_tier: Tier, feature: &'static str) -> Result<()
         Ok(())
     } else {
         Err(PdfError::LicenseRequired {
+            offset: 0,
             feature,
             required: min_tier.name(),
         })
