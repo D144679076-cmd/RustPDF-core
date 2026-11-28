@@ -11,6 +11,8 @@ mod pdfa_font_check;
 #[cfg(feature = "writer")]
 mod pdfa_font_metrics;
 #[cfg(feature = "writer")]
+mod pdfa_font_walk;
+#[cfg(feature = "writer")]
 mod pdfa_fonts;
 #[cfg(all(test, feature = "writer"))]
 mod pdfa_fonts_tests;

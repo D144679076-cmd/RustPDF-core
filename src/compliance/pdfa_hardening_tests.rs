@@ -1,8 +1,8 @@
 //! Tests for validator tightening (L2), walker extension (L6), directory
 //! resolver wiring (L4) and transactional conversion (L7).
 
-use super::pdfa_fonts_tests::{font_violations, one_page_pdf, stream};
-use crate::parser::objects::PdfDocument;
+use super::pdfa_fonts_tests::{convert, dict_at, font_violations, one_page_pdf, stream};
+use crate::parser::objects::{PdfDocument, PdfObject};
 
 const HELV: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 
@@ -138,4 +138,88 @@ fn xobject_cycle_terminates_in_validator() {
     );
     let pdf = one_page_pdf("<< /XObject << /X1 5 0 R >> >>", &[&f5, &f6, HELV]);
     assert_eq!(violations_of(pdf), 1);
+}
+
+// ── L6: converter walker ─────────────────────────────────────────────────────
+
+fn has_file(doc: &PdfDocument, font_id: u32) -> bool {
+    let font = dict_at(doc, font_id);
+    match font.get("FontDescriptor").and_then(|d| doc.resolve(d).ok()) {
+        Some(PdfObject::Dictionary(d)) => d.contains_key("FontFile2"),
+        _ => false,
+    }
+}
+
+/// Convert a PDF whose only unembedded font is object `font_id`, then check it
+/// is embedded and the validator is clean.
+fn assert_embedded_by_conversion(pdf: Vec<u8>, font_id: u32) {
+    assert!(violations_of(pdf.clone()) > 0, "fixture must be reported");
+    let after = PdfDocument::parse(convert(pdf).unwrap()).unwrap();
+    assert!(has_file(&after, font_id), "font {font_id} not embedded");
+    assert!(font_violations(&after).is_empty());
+}
+
+#[test]
+fn form_xobject_font_is_embedded() {
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F9 6 0 R >> >>",
+        "BT /F9 8 Tf (x) Tj ET",
+    );
+    let pdf = one_page_pdf("<< /XObject << /X1 5 0 R >> >>", &[&form, HELV]);
+    assert_embedded_by_conversion(pdf, 6);
+}
+
+#[test]
+fn tiling_pattern_font_is_embedded() {
+    let pat = stream(
+        "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+         /Resources << /Font << /F9 6 0 R >> >>",
+        "BT /F9 8 Tf (x) Tj ET",
+    );
+    let pdf = one_page_pdf("<< /Pattern << /P1 5 0 R >> >>", &[&pat, HELV]);
+    assert_embedded_by_conversion(pdf, 6);
+}
+
+#[test]
+fn extgstate_font_is_embedded() {
+    let pdf = one_page_pdf(
+        "<< /ExtGState << /G1 << /Type /ExtGState /Font [5 0 R 12] >> >> >>",
+        &[HELV],
+    );
+    assert_embedded_by_conversion(pdf, 5);
+}
+
+#[test]
+fn type3_glyph_resource_font_is_embedded() {
+    let t3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+              /CharProcs << >> /Encoding << /Type /Encoding /Differences [] >> \
+              /FirstChar 0 /LastChar 0 /Widths [0] /Resources << /Font << /F2 6 0 R >> >> >>";
+    let pdf = one_page_pdf("<< /Font << /F1 5 0 R >> >>", &[t3, HELV]);
+    assert_embedded_by_conversion(pdf, 6);
+}
+
+#[test]
+fn annotation_appearance_font_is_embedded() {
+    let ap = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F9 7 0 R >> >>",
+        "BT /F9 8 Tf (x) Tj ET",
+    );
+    let annot = "<< /Type /Annot /Subtype /FreeText /Rect [0 0 10 10] /AP << /N 6 0 R >> >>";
+    let pdf = one_page_pdf("<< >> /Annots [5 0 R]", &[annot, &ap, HELV]);
+    assert_embedded_by_conversion(pdf, 7);
+}
+
+#[test]
+fn xobject_cycle_terminates_in_converter() {
+    let f5 = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+         /Resources << /XObject << /A 5 0 R /B 6 0 R >> /Font << /F9 7 0 R >> >>",
+        "q Q",
+    );
+    let f6 = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /A 5 0 R >> >>",
+        "q Q",
+    );
+    let pdf = one_page_pdf("<< /XObject << /X1 5 0 R >> >>", &[&f5, &f6, HELV]);
+    assert_embedded_by_conversion(pdf, 7);
 }

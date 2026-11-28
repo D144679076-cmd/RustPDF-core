@@ -17,7 +17,7 @@ use crate::parser::objects::PdfDocument;
 use crate::parser::objects::{PdfDict, PdfObject};
 
 #[cfg(feature = "writer")]
-use super::pdfa_fonts::embed_missing_fonts;
+use super::pdfa_font_walk::embed_missing_fonts;
 #[cfg(feature = "writer")]
 use crate::editor::PdfEditor;
 
