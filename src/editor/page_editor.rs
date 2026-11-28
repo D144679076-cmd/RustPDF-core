@@ -455,4 +455,36 @@ mod tests {
             _ => panic!("expected /CropBox array"),
         }
     }
+
+    #[test]
+    fn page_ops_under_checkpoint_undo_and_redo() {
+        let data = load("minimal.pdf");
+        let mut editor = PdfEditor::open(data).unwrap();
+        add_blank_page(&mut editor, 1, 595.0, 842.0).unwrap();
+        assert_eq!(editor.page_count().unwrap(), 2);
+
+        editor.checkpoint();
+        delete_page(&mut editor, 1).unwrap();
+        assert_eq!(editor.page_count().unwrap(), 1);
+        assert!(editor.undo());
+        assert_eq!(editor.page_count().unwrap(), 2);
+        assert!(editor.redo());
+        assert_eq!(editor.page_count().unwrap(), 1);
+
+        editor.checkpoint();
+        rotate_page(&mut editor, 0, 90).unwrap();
+        assert!(editor.undo());
+        let (_, d) = editor.get_page_dict(0).unwrap();
+        assert!(d.get("Rotate").is_none() || d.get("Rotate") == Some(&PdfObject::Integer(0)));
+    }
+
+    #[test]
+    fn discarded_checkpoint_leaves_no_undo_step() {
+        let data = load("minimal.pdf");
+        let mut editor = PdfEditor::open(data).unwrap();
+        editor.checkpoint();
+        assert!(delete_page(&mut editor, 99).is_err());
+        editor.discard_checkpoint();
+        assert!(!editor.can_undo());
+    }
 }

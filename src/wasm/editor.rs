@@ -224,6 +224,18 @@ impl WasmEditor {
 
     // ── Page operations ──────────────────────────────────────────────────────
 
+    /// Run a page operation under an undo checkpoint; a failed operation leaves no history entry.
+    fn page_op(
+        &mut self,
+        op: impl FnOnce(&mut crate::editor::PdfEditor) -> crate::error::Result<()>,
+    ) -> Result<(), JsError> {
+        self.editor.checkpoint();
+        op(&mut self.editor).map_err(|e| {
+            self.editor.discard_checkpoint();
+            JsError::new(&e.to_string())
+        })
+    }
+
     /// Insert a blank page at `index` (0-based).
     ///
     /// Pass `index == page_count()` to append at the end.
@@ -241,8 +253,7 @@ impl WasmEditor {
             width_pt,
             height_pt
         );
-        crate::editor::add_blank_page(&mut self.editor, index, width_pt, height_pt)
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.page_op(|e| crate::editor::add_blank_page(e, index, width_pt, height_pt))
     }
 
     /// Delete the page at `index` (0-based).
@@ -250,8 +261,7 @@ impl WasmEditor {
         #[cfg(feature = "crypto")]
         super::check_permission(&self.editor.doc, |p| p.can_assemble, "assemble")?;
         log::debug!("[recto] delete_page index={}", index);
-        crate::editor::delete_page(&mut self.editor, index)
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.page_op(|e| crate::editor::delete_page(e, index))
     }
 
     /// Move the page at `from_index` to `to_index` (both 0-based).
@@ -259,15 +269,13 @@ impl WasmEditor {
         #[cfg(feature = "crypto")]
         super::check_permission(&self.editor.doc, |p| p.can_assemble, "assemble")?;
         log::debug!("[recto] move_page from={} to={}", from_index, to_index);
-        crate::editor::move_page(&mut self.editor, from_index, to_index)
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.page_op(|e| crate::editor::move_page(e, from_index, to_index))
     }
 
     /// Set the rotation of page `index` to `degrees` clockwise (must be multiple of 90).
     pub fn rotate_page(&mut self, index: usize, degrees: i32) -> Result<(), JsError> {
         log::debug!("[recto] rotate_page index={} degrees={}", index, degrees);
-        crate::editor::rotate_page(&mut self.editor, index, degrees)
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.page_op(|e| crate::editor::rotate_page(e, index, degrees))
     }
 
     /// Set or replace the crop box on page `index`.

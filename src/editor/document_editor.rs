@@ -146,6 +146,12 @@ impl PdfEditor {
         }
     }
 
+    /// Drop the most recent checkpoint (used when the operation it guarded
+    /// failed, so a no-op never shows up as an undo step).
+    pub fn discard_checkpoint(&mut self) {
+        self.undo_stack.pop();
+    }
+
     /// Revert to the most recent checkpoint. Returns `false` if there is
     /// nothing to undo.
     ///
