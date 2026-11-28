@@ -223,3 +223,37 @@ fn xobject_cycle_terminates_in_converter() {
     let pdf = one_page_pdf("<< /XObject << /X1 5 0 R >> >>", &[&f5, &f6, HELV]);
     assert_embedded_by_conversion(pdf, 7);
 }
+
+// ── L4: directory resolver ───────────────────────────────────────────────────
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn directory_resolver_supplies_unregistered_font() {
+    use crate::fonts::font_resolver::set_font_directory;
+
+    let dir = std::env::temp_dir().join(format!("recto-pdfa-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = format!(
+        "{}/assets/fonts/liberation/LiberationSans-Regular.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(src, dir.join("RectoDirFace-Regular.ttf")).unwrap();
+
+    let pdf = one_page_pdf(
+        "<< /Font << /F1 5 0 R >> >>",
+        &["<< /Type /Font /Subtype /Type1 /BaseFont /RectoDirFace >>"],
+    );
+
+    // Not configured: no registered font, no bundled substitute -> error.
+    assert!(convert(pdf.clone()).is_err());
+
+    set_font_directory(Some(&dir));
+    let result = convert(pdf.clone());
+    set_font_directory(None);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let doc = PdfDocument::parse(result.unwrap()).unwrap();
+    assert!(has_file(&doc, 5));
+    // Cleared again: back to failing.
+    assert!(convert(pdf).is_err());
+}

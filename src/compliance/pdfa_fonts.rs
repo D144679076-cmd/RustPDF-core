@@ -8,7 +8,8 @@
 //! `pdfa_font_walk`), and for each simple font lacking `/FontFile`, `/FontFile2` or `/FontFile3`:
 //!
 //! 1. resolves a font program via [`crate::fonts::font_resolver::resolve_strict`]
-//!    (runtime-registered host font, then the bundled Liberation faces);
+//!    (runtime-registered host font, then the directory set with
+//!    `set_font_directory` (native), then the bundled Liberation faces);
 //! 2. embeds it whole as a Flate-compressed `/FontFile2` (`/Length1` set);
 //! 3. creates or completes the `/FontDescriptor` from the program's metrics;
 //! 4. keeps a consistent existing `/Widths`, otherwise rebuilds
@@ -121,7 +122,8 @@ pub(super) fn embed_font(
             font_id,
             format!(
                 "cannot embed font '{base_font}': no font program available \
-                 (not registered via register_font and no bundled substitute)"
+                 (not registered via register_font, not in the configured font directory, \
+                 and no bundled substitute)"
             ),
         )
     })?;
