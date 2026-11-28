@@ -213,10 +213,7 @@ fn build_tree(node: &mut Node, line: &Line, shift: u8) -> Result<()> {
                 ))
             }
         };
-        if inner.is_none() {
-            *inner = Some(Box::new(Node::Inner([None, None])));
-        }
-        let child = inner.as_mut().expect("just assigned");
+        let child = inner.get_or_insert_with(|| Box::new(Node::Inner([None, None])));
         build_tree(child, line, shift - 1)
     }
 }

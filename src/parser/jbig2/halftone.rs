@@ -2,7 +2,7 @@
 //! v3.11.174 `decodePatternDictionary` and `decodeHalftoneRegion` from
 //! `src/core/jbig2.js` (Apache 2.0).
 
-use super::dec::{log2, Bitmap, DecodeCtx};
+use super::dec::{check_combine_op, combine_bit, log2, Bitmap, DecodeCtx};
 use super::generic::{decode_bitmap, AtPixel};
 use crate::error::{PdfError, Result};
 
@@ -42,6 +42,7 @@ pub fn decode_pattern_dictionary(
         &mut cx.decoder,
         &mut cx.cache,
         cx.data,
+        None,
     )?;
 
     // Divide collective bitmap into patterns (reference uses subarray views;
@@ -83,17 +84,10 @@ pub fn decode_halftone_region(
     grid_vector_y: i32,
     cx: &mut DecodeCtx<'_>,
 ) -> Result<Bitmap> {
-    if enable_skip {
-        return Err(PdfError::filter_error(0, "JBIG2: skip is not supported"));
-    }
-    if combination_operator != 0 {
-        return Err(PdfError::filter_error(
-            0,
-            format!(
-                "JBIG2: operator \"{combination_operator}\" is not supported in halftone region"
-            ),
-        ));
-    }
+    // 7.4.5.1.1 HCOMBOP (bits 4-6): operator used to compose each pattern
+    // into the region bitmap. pdf.js only supports OR here; the four
+    // operators of 6.6.5.2 follow jbig2dec's `jbig2_image_compose`.
+    check_combine_op(combination_operator)?;
 
     // Prepare bitmap.
     let mut region_bitmap: Bitmap = Vec::with_capacity(region_height as usize);
@@ -121,6 +115,41 @@ pub fn decode_halftone_region(
             at.push(AtPixel { x: -2, y: -2 });
         }
     }
+
+    // 6.6.5.1 HSKIP: mark grid cells whose pattern would fall entirely
+    // outside the region. MMR-coded planes ignore the mask (jbig2dec's
+    // generic MMR decoder never consults USESKIP).
+    let skip_grid: Option<Bitmap> = if enable_skip {
+        if mmr {
+            log::warn!("JBIG2: HENABLESKIP has no effect on HMMR halftone regions");
+            None
+        } else {
+            let mut grid: Bitmap = Vec::with_capacity(grid_height as usize);
+            for mg in 0..grid_height {
+                let mut row = vec![0u8; grid_width as usize];
+                for ng in 0..grid_width {
+                    let x = ((grid_offset_x as i64
+                        + mg as i64 * grid_vector_y as i64
+                        + ng as i64 * grid_vector_x as i64)
+                        >> 8) as i32;
+                    let y = ((grid_offset_y as i64 + mg as i64 * grid_vector_x as i64
+                        - ng as i64 * grid_vector_y as i64)
+                        >> 8) as i32;
+                    if x + pattern_width as i32 <= 0
+                        || x >= region_width as i32
+                        || y + pattern_height as i32 <= 0
+                        || y >= region_height as i32
+                    {
+                        row[ng as usize] = 1;
+                    }
+                }
+                grid.push(row);
+            }
+            Some(grid)
+        }
+    } else {
+        None
+    };
 
     // Annex C. Gray-scale Image Decoding Procedure. MMR bit planes live in
     // one continuous stream; only EOFB codes end each bitmap, so EOFBs must
@@ -153,6 +182,7 @@ pub fn decode_halftone_region(
                 &mut cx.decoder,
                 &mut cx.cache,
                 &[],
+                skip_grid.as_ref(),
             )?
         };
         planes[i as usize] = Some(bitmap);
@@ -190,7 +220,7 @@ pub fn decode_halftone_region(
             let y = ((grid_offset_y as i64 + mg as i64 * grid_vector_x as i64
                 - ng as i64 * grid_vector_y as i64)
                 >> 8) as i32;
-            // Draw patternBitmap at (x, y).
+            // Draw patternBitmap at (x, y) under HCOMBOP (6.6.5.2).
             if x >= 0
                 && (x + pattern_width as i32) <= region_width as i32
                 && y >= 0
@@ -200,7 +230,8 @@ pub fn decode_halftone_region(
                     let region_row = &mut region_bitmap[(y + i as i32) as usize];
                     let pattern_row = &pattern_bitmap[i];
                     for j in 0..pattern_width {
-                        region_row[(x + j as i32) as usize] |= pattern_row[j];
+                        let cell = &mut region_row[(x + j as i32) as usize];
+                        *cell = combine_bit(combination_operator, *cell, pattern_row[j]);
                     }
                 }
             } else {
@@ -212,8 +243,12 @@ pub fn decode_halftone_region(
                     for j in 0..pattern_width {
                         let region_x = x + j as i32;
                         if region_x >= 0 && region_x < region_width as i32 {
-                            region_bitmap[region_y as usize][region_x as usize] |=
-                                pattern_row.get(j).copied().unwrap_or(0);
+                            let cell = &mut region_bitmap[region_y as usize][region_x as usize];
+                            *cell = combine_bit(
+                                combination_operator,
+                                *cell,
+                                pattern_row.get(j).copied().unwrap_or(0),
+                            );
                         }
                     }
                 }

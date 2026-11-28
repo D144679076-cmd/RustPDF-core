@@ -3,16 +3,17 @@
 //! `processSegment` and `SimpleSegmentVisitor` from `src/core/jbig2.js`
 //! (Apache 2.0).
 
-use super::dec::{log2, Bitmap, DecodeCtx, Reader};
+use super::dec::{log2, Bitmap, Reader};
 use super::generic::{decode_bitmap, decode_refinement, AtPixel};
 use super::halftone::{decode_halftone_region, decode_pattern_dictionary};
-use super::huffman::{decode_tables_segment, read_u16, read_u32, HuffmanTable};
+use super::huffman::{decode_tables_segment, read_u16, read_u32};
 use super::symbol::{
-    decode_symbol_dictionary, decode_text_region, get_symbol_dictionary_huffman_tables,
-    get_text_region_huffman_tables, TextRegionHuffmanTables,
+    decode_symbol_dictionary, get_symbol_dictionary_huffman_tables, get_text_region_huffman_tables,
+    TextRegionHuffmanTables,
 };
+use super::text::decode_text_region;
+pub use super::visitor::{PageInfo, Visitor};
 use crate::error::{PdfError, Result};
-use std::collections::HashMap;
 
 /// One parsed segment header (7.2).
 #[derive(Debug)]
@@ -290,148 +291,15 @@ pub fn read_region_segment_information(data: &[u8], start: usize) -> Result<Regi
     })
 }
 
-/// 7.4.9 Page information segment.
-#[derive(Debug, Clone, Copy)]
-pub struct PageInfo {
-    pub width: u32,
-    /// `None` when the height field is 0xffffffff (unknown).
-    pub height: Option<u32>,
-    pub lossless: bool,
-    pub refinement: bool,
-    pub default_pixel_value: u8,
-    pub combination_operator: u8,
-    pub requires_buffer: bool,
-    pub combination_operator_override: bool,
-}
-
-/// Segment-processing visitor (reference `SimpleSegmentVisitor`): page
-/// state plus the symbol/pattern/custom-table stores shared across
-/// segments.
-#[derive(Default)]
-pub struct Visitor {
-    pub page_info: Option<PageInfo>,
-    /// Packed 1-bpp page buffer (rowSize = (width + 7) >> 3; 1 = black).
-    pub buffer: Vec<u8>,
-    pub page_width: u32,
-    pub page_height: u32,
-    symbols: HashMap<u32, Vec<Bitmap>>,
-    patterns: HashMap<u32, Vec<Bitmap>>,
-    custom_tables: HashMap<u32, HuffmanTable>,
-    /// Intermediate region bitmaps (7.4.5.3 generic region type 36,
-    /// 7.4.7 refinement type 40), keyed by segment number — consumed by
-    /// later standalone refinement segments (7.4.7).
-    stored: HashMap<u32, Bitmap>,
-}
-
-impl Visitor {
-    /// 7.4.9 `onPageInformation`: allocate the packed page buffer.
-    pub fn on_page_information(&mut self, info: PageInfo) {
-        self.page_info = Some(info);
-        self.page_width = info.width;
-        self.page_height = info.height.unwrap_or(0);
-        let row_size = ((info.width + 7) >> 3) as usize;
-        let len = row_size * self.page_height as usize;
-        self.buffer.clear();
-        self.buffer.resize(
-            len,
-            if info.default_pixel_value != 0 {
-                0xff
-            } else {
-                0x00
-            },
-        );
-    }
-
-    /// Store an intermediate region bitmap under its segment number
-    /// (7.4.5.3 / 7.4.7), for later consumption by refinement segments.
-    pub fn store_bitmap(&mut self, segment_number: u32, bitmap: Bitmap) {
-        self.stored.insert(segment_number, bitmap);
-    }
-
-    /// Look up a previously stored intermediate region bitmap.
-    pub fn stored_bitmap(&self, segment_number: u32) -> Option<&Bitmap> {
-        self.stored.get(&segment_number)
-    }
-
-    /// OR/XOR a decoded region bitmap into the page buffer
-    /// (reference `drawBitmap`). Out-of-page pixels are dropped, matching
-    /// the reference's silent `Uint8ClampedArray` OOB semantics.
-    pub fn draw_bitmap(&mut self, region: RegionInfo, bitmap: &Bitmap) -> Result<()> {
-        let Some(page) = self.page_info else {
-            return Err(PdfError::filter_error(0, "JBIG2: region before page info"));
-        };
-        let row_size = ((page.width + 7) >> 3) as usize;
-        let combination_operator = if page.combination_operator_override {
-            region.combination_operator
-        } else {
-            page.combination_operator
-        };
-        let width = region.width as usize;
-        let height = region.height as usize;
-        // Unknown page height (7.4.9, height field 0xffffffff): the page
-        // grows on demand to fit each region — the jbig2dec/PDFium
-        // behaviour. The reference allocates a zero-height buffer and
-        // silently drops every row, producing an empty image.
-        if page.height.is_none() && row_size > 0 && height > 0 {
-            let needed = region.y as u64 + region.height as u64;
-            let rows = (self.buffer.len() / row_size) as u64;
-            if needed > rows {
-                let needed = usize::try_from(needed)
-                    .map_err(|_| PdfError::filter_error(0, "JBIG2: page height overflow"))?;
-                let fill = if page.default_pixel_value != 0 {
-                    0xff
-                } else {
-                    0x00
-                };
-                self.buffer.resize(needed * row_size, fill);
-                self.page_height = needed as u32;
-            }
-        }
-        for i in 0..height {
-            let page_row = region.y as usize + i;
-            if page_row >= self.page_height as usize {
-                continue;
-            }
-            for j in 0..width {
-                if bitmap.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0) == 0 {
-                    continue;
-                }
-                let px = region.x as usize + j;
-                let byte_index = page_row * row_size + px / 8;
-                if byte_index >= self.buffer.len() {
-                    continue; // outside page — JS drops OOB writes
-                }
-                let mask = 128u8 >> (px % 8);
-                self.buffer[byte_index] = match combination_operator {
-                    0 => self.buffer[byte_index] | mask, // OR
-                    2 => self.buffer[byte_index] ^ mask, // XOR
-                    other => {
-                        return Err(PdfError::filter_error(
-                            0,
-                            format!("JBIG2: operator {other} is not supported"),
-                        ))
-                    }
-                };
-            }
-        }
-        Ok(())
-    }
-
-    /// Build a [`DecodeCtx`] over the segment's data window.
-    fn region_ctx<'a>(&self, data: &'a [u8], start: usize, end: usize) -> DecodeCtx<'a> {
-        let mut cx = DecodeCtx::new(&super::dec::DecodingContext::new(data, start, end), None);
-        cx.data = &data[start..end];
-        cx
-    }
-}
-
 /// Dispatch one segment (reference `processSegment`).
 #[allow(clippy::too_many_lines)]
 pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<()> {
     let header = &segment.header;
     let data = segment.data;
-    let end = segment.end;
-    let mut position = segment.start;
+    // A truncated stream can leave the declared segment length past the
+    // data; clamp so every window below stays in bounds (R1).
+    let end = segment.end.min(data.len());
+    let mut position = segment.start.min(end);
 
     match header.kind {
         0 => {
@@ -516,8 +384,9 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
             )?;
             visitor.symbols.insert(header.number, exported);
         }
-        6 | 7 => {
-            // 7.4.3 Immediate[Lossless]TextRegion
+        4 | 6 | 7 => {
+            // 7.4.3 TextRegion: 6/7 immediate (drawn), 4 intermediate
+            // (stored under its segment number, as in jbig2dec).
             let region = read_region_segment_information(data, position)?;
             position += REGION_INFO_LEN;
             let flags = read_u16(data, position);
@@ -534,15 +403,13 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
             let refinement_template = ((flags >> 15) & 1) as u8;
             // 7.4.3.1.2 Text region Huffman flags (present only when
             // /Huffman is set; read before the refinement AT pixels).
-            let mut huffman_fs = 0u8;
-            let mut huffman_ds = 0u8;
-            let mut huffman_dt = 0u8;
+            let mut huffman_flags = 0u16;
             if huffman {
-                let huffman_flags = read_u16(data, position);
+                huffman_flags = read_u16(data, position);
                 position += 2;
-                huffman_fs = (huffman_flags & 3) as u8;
-                huffman_ds = ((huffman_flags >> 2) & 3) as u8;
-                huffman_dt = ((huffman_flags >> 4) & 3) as u8;
+                if huffman_flags & 0x8000 != 0 {
+                    log::warn!("JBIG2: reserved bit 15 of text region Huffman flags is not zero");
+                }
             }
             let mut refinement_at: Vec<AtPixel> = Vec::new();
             if refinement && refinement_template == 0 {
@@ -567,13 +434,9 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
 
             let mut cx = visitor.region_ctx(data, position, end);
             let tables: Option<TextRegionHuffmanTables> = if huffman {
-                let r = Reader::new(data, position, end);
-                let mut r = r;
+                let mut r = Reader::new(data, position, end);
                 let t = get_text_region_huffman_tables(
-                    huffman_fs,
-                    huffman_ds,
-                    huffman_dt,
-                    refinement,
+                    huffman_flags,
                     &header.referred_to,
                     &visitor.custom_tables,
                     input_symbols.len(),
@@ -605,7 +468,11 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
                 log_strip_size,
                 &mut cx,
             )?;
-            visitor.draw_bitmap(region, &bitmap)?;
+            if header.kind == 4 {
+                visitor.store_bitmap(header.number, bitmap);
+            } else {
+                visitor.draw_bitmap(region, &bitmap)?;
+            }
         }
         16 => {
             // 7.4.4 Pattern dictionary segment syntax
@@ -631,8 +498,10 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
             )?;
             visitor.patterns.insert(header.number, patterns);
         }
-        22 | 23 => {
-            // 7.4.5 Halftone region segment syntax
+        20 | 22 | 23 => {
+            // 7.4.5 Halftone region syntax: 22/23 immediate (drawn),
+            // 20 intermediate (stored under its segment number, as in
+            // jbig2dec).
             let region = read_region_segment_information(data, position)?;
             position += REGION_INFO_LEN;
             let flags = byte_at(data, position)?;
@@ -686,7 +555,11 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
                 grid_vector_y,
                 &mut cx,
             )?;
-            visitor.draw_bitmap(region, &bitmap)?;
+            if header.kind == 20 {
+                visitor.store_bitmap(header.number, bitmap);
+            } else {
+                visitor.draw_bitmap(region, &bitmap)?;
+            }
         }
         36 | 38 | 39 => {
             // 7.4.6 Immediate[Lossless]GenericRegion (38/39) and
@@ -720,7 +593,8 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
                 &at,
                 &mut cx.decoder,
                 &mut cx.cache,
-                &data[position..end],
+                data.get(position..end).unwrap_or(&[]),
+                None,
             )?;
             if header.kind == 36 {
                 visitor.store_bitmap(header.number, bitmap);

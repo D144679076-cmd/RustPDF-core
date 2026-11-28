@@ -310,11 +310,12 @@ pub struct ArithmeticDecoder<'a> {
 impl<'a> ArithmeticDecoder<'a> {
     /// C.3.5 Initialisation of the decoder (INITDEC).
     ///
-    /// `start`/`end` select the byte range of the coded data inside `data`;
-    /// the range must be non-empty (`start < end`).
+    /// `start`/`end` select the byte range of the coded data inside `data`.
+    /// An empty range (`start == end`, e.g. a BMSIZE = 0 refinement window)
+    /// is tolerated: reads fall back to padding and never panic.
     pub fn new(data: &'a [u8], start: usize, end: usize) -> Self {
-        // Reference indexes data[start] unconditionally; callers always pass
-        // a region that contains at least the two init bytes.
+        // Reference indexes data[start] unconditionally; the fallback keeps
+        // empty windows safe.
         let first = data.get(start).copied().unwrap_or(0) as u32;
         let mut d = ArithmeticDecoder {
             data,
