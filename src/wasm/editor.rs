@@ -150,8 +150,8 @@ impl WasmEditor {
 
     /// Returns the current page count.
     pub fn page_count(&self) -> Result<usize, JsError> {
+        // The editor's count reflects pending page edits (add/delete); the base document's does not.
         self.editor
-            .doc
             .page_count()
             .map_err(|e| JsError::new(&e.to_string()))
     }
