@@ -10,7 +10,7 @@
 //! (requires the `writer` feature). Rendering + interpreter integration live
 //! in [`crate::content::interpreter`].
 //!
-//! Scope (v1): `Any` / `All` / `Rat` membership operations, `/BaseState`,
+//! Scope (v1): OCMD `/P` policies (`AllOn`/`AnyOn`/`AnyOff`/`AllOff`), `/BaseState`,
 //! `/ON`, `/OFF`, `/Locked`, `/Order` (parsed for listing only), `/Intent`.
 //! Usage-based visibility (`/Usage` dictionary) is not yet evaluated — the
 //! `/Type /OCG` `/Usage` key is ignored, matching the common viewer subset.
@@ -159,61 +159,61 @@ impl OcgFilter {
         }
     }
 
-    /// Evaluate an `/OCMD` membership dictionary (ISO 32000-1 Table 154).
+    /// Evaluate an `/OCMD` membership dictionary (ISO 32000-1 Table 98).
+    ///
+    /// `/OCGs` is a single group reference or an array of them; `/P` is one of
+    /// `AllOn`, `AnyOn` (default), `AnyOff`, `AllOff`. A membership with no
+    /// resolvable members is visible. The non-standard `/Operation`
+    /// (`Any`/`All`/`Rat`) key accepted by earlier versions is honoured only
+    /// when `/P` is absent. `/VE` visibility expressions are not evaluated.
     fn evaluate_ocmd(&self, dict: &PdfDict, doc: &PdfDocument) -> bool {
-        // /OCGs is required; a malformed membership treats content visible.
         let members: Vec<PdfObject> = match dict.get("OCGs") {
+            Some(o @ PdfObject::Reference(..)) => match doc.resolve(o) {
+                Ok(PdfObject::Array(a)) => a,
+                Ok(PdfObject::Dictionary(_)) => vec![o.clone()],
+                _ => return true,
+            },
             Some(o) => match doc.resolve(o) {
                 Ok(PdfObject::Array(a)) => a,
                 _ => return true,
             },
             None => return true,
         };
-        let operation = dict
-            .get("Operation")
-            .and_then(|o| o.as_name())
-            .unwrap_or("Any");
-
-        match operation {
-            "All" => members.iter().all(|m| {
-                as_ref_id(m)
-                    .map(|id| self.group_visible(id))
-                    .unwrap_or(true)
-            }),
-            "Rat" => {
-                // /P holds [numerator denominator]; the group is visible when
-                // visible_count / total >= numerator / denominator.
-                let (num, den) = match dict.get("P") {
-                    Some(o) => match doc.resolve(o) {
-                        Ok(PdfObject::Array(p)) if p.len() == 2 => {
-                            let n = p[0].as_integer().unwrap_or(1);
-                            let d = p[1].as_integer().unwrap_or(1);
-                            (n, d)
-                        }
-                        _ => (1, 1),
-                    },
-                    None => (1, 1),
+        // Visibility of each member that is a known group; unknown members
+        // are skipped (they cannot vote).
+        let states: Vec<bool> = members
+            .iter()
+            .filter_map(as_ref_id)
+            .map(|id| self.group_visible(id))
+            .collect();
+        if states.is_empty() {
+            return true;
+        }
+        if let Some(PdfObject::Name(p)) = dict.get("P") {
+            return match p.as_str() {
+                "AllOn" => states.iter().all(|v| *v),
+                "AnyOff" => states.iter().any(|v| !*v),
+                "AllOff" => states.iter().all(|v| !*v),
+                _ => states.iter().any(|v| *v),
+            };
+        }
+        match dict.get("Operation").and_then(|o| o.as_name()) {
+            Some("All") => states.iter().all(|v| *v),
+            Some("Rat") => {
+                let (num, den) = match dict.get("P").and_then(|o| doc.resolve(o).ok()) {
+                    Some(PdfObject::Array(p)) if p.len() == 2 => (
+                        p[0].as_integer().unwrap_or(1),
+                        p[1].as_integer().unwrap_or(1),
+                    ),
+                    _ => (1, 1),
                 };
-                if den <= 0 || members.is_empty() {
+                if den <= 0 {
                     return true;
                 }
-                let total = members.len();
-                let visible_count = members
-                    .iter()
-                    .filter(|m| {
-                        as_ref_id(m)
-                            .map(|id| self.group_visible(id))
-                            .unwrap_or(true)
-                    })
-                    .count();
-                visible_count as i64 * den >= num * total as i64
+                let visible = states.iter().filter(|v| **v).count() as i64;
+                visible * den >= num * states.len() as i64
             }
-            // "Any" (default) and unknown operations.
-            _ => members.iter().any(|m| {
-                as_ref_id(m)
-                    .map(|id| self.group_visible(id))
-                    .unwrap_or(true)
-            }),
+            _ => states.iter().any(|v| *v),
         }
     }
 }

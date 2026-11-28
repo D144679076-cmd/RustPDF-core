@@ -270,6 +270,227 @@ mod ocg {
         let annot = PdfDict::new();
         assert!(annotation_visible(&filter, &doc, &annot));
     }
+
+    // ---- Crafted-PDF visibility rules (ISO 32000-1 §8.11) ----------------
+
+    /// Build a one-page 300x150 PDF with OCGs 1 (Red) and 2 (Blue), an extra
+    /// object 8, the given `/Properties` body, content stream and
+    /// `/OCProperties` body. Returns the bytes (with a correct xref).
+    fn crafted(props: &str, content: &str, ocprops: &str, extra8: &str) -> Vec<u8> {
+        let objs = [
+            "<< /Type /OCG /Name (Red) >>".to_string(),
+            "<< /Type /OCG /Name (Blue) >>".to_string(),
+            format!("<< {props} >>"),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Page /Parent 6 0 R /MediaBox [0 0 300 150] /Contents 4 0 R \
+             /Resources << /Properties 3 0 R \
+             /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+                .to_string(),
+            "<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Catalog /Pages 6 0 R /OCProperties << {ocprops} >> >>"),
+            extra8.to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 7 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    const TWO_RECTS: &str = "/OC /LRed BDC 1 0 0 rg 20 20 100 100 re f EMC \
+                             /OC /LBlue BDC 0 0 1 rg 150 20 100 100 re f EMC";
+    const PROPS: &str = "/LRed 1 0 R /LBlue 2 0 R";
+
+    /// (red visible, blue visible) after rendering.
+    fn red_blue(bytes: Vec<u8>) -> (bool, bool) {
+        let doc = PdfDocument::parse(bytes).expect("parse");
+        let (w, _h, rgba) = rectopdf::render::render_page_rgba(&doc, 0, 1.0).expect("render");
+        let w = w as usize;
+        (
+            is_red(pixel_at(&rgba, w, 60, 90)),
+            is_blue(pixel_at(&rgba, w, 200, 90)),
+        )
+    }
+
+    #[test]
+    fn default_state_is_on_without_config() {
+        let b = crafted(PROPS, TWO_RECTS, "/OCGs [1 0 R 2 0 R]", "null");
+        assert_eq!(red_blue(b), (true, true));
+    }
+
+    #[test]
+    fn off_array_hides_group() {
+        let b = crafted(
+            PROPS,
+            TWO_RECTS,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (true, false));
+    }
+
+    #[test]
+    fn base_state_off_with_on_array() {
+        let b = crafted(
+            PROPS,
+            TWO_RECTS,
+            "/OCGs [1 0 R 2 0 R] /D << /BaseState /OFF /ON [2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (false, true));
+    }
+
+    #[test]
+    fn base_state_off_hides_everything() {
+        let b = crafted(
+            PROPS,
+            TWO_RECTS,
+            "/OCGs [1 0 R 2 0 R] /D << /BaseState /OFF >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (false, false));
+    }
+
+    #[test]
+    fn locked_does_not_change_visibility() {
+        let b = crafted(
+            PROPS,
+            TWO_RECTS,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] /Locked [1 0 R 2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (true, false));
+    }
+
+    #[test]
+    fn wrapper_dict_with_oc_key_is_not_optional_content() {
+        // Regression: a /Properties entry that merely *contains* an /OC key is
+        // not an OCG; MuPDF shows the content, so must we.
+        let b = crafted(
+            "/LRed << /OC 1 0 R >> /LBlue << /OC 2 0 R >>",
+            TWO_RECTS,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (true, true));
+    }
+
+    #[test]
+    fn non_oc_tag_never_gates_content() {
+        let b = crafted(
+            PROPS,
+            "/Span /LBlue BDC 0 0 1 rg 150 20 100 100 re f EMC",
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert!(red_blue(b).1);
+    }
+
+    #[test]
+    fn nested_oc_hidden_if_any_ancestor_hidden() {
+        // Blue (hidden) wraps Red (visible): Red must stay hidden. Then the
+        // reverse nesting: Red (visible) wraps Blue (hidden): Blue hidden,
+        // Red's own paint after the inner EMC still shows.
+        let nested = "/OC /LBlue BDC /OC /LRed BDC 1 0 0 rg 20 20 100 100 re f EMC EMC";
+        let b = crafted(
+            PROPS,
+            nested,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert!(!red_blue(b).0);
+
+        let nested = "/OC /LRed BDC /OC /LBlue BDC 0 0 1 rg 150 20 100 100 re f EMC \
+                      1 0 0 rg 20 20 100 100 re f EMC";
+        let b = crafted(
+            PROPS,
+            nested,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (true, false));
+    }
+
+    #[test]
+    fn content_after_emc_is_visible_again() {
+        let c = "/OC /LBlue BDC 0 0 1 rg 150 20 100 100 re f EMC 1 0 0 rg 20 20 100 100 re f";
+        let b = crafted(
+            PROPS,
+            c,
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        assert_eq!(red_blue(b), (true, false));
+    }
+
+    /// Blue rect gated by an OCMD (object 8) over Red and Blue with `/P`.
+    fn ocmd_case(p: &str, off: &str) -> bool {
+        let b = crafted(
+            "/LRed 1 0 R /LBlue 8 0 R",
+            TWO_RECTS,
+            &format!("/OCGs [1 0 R 2 0 R] /D << /OFF [{off}] >>"),
+            &format!("<< /Type /OCMD /OCGs [1 0 R 2 0 R] {p} >>"),
+        );
+        red_blue(b).1
+    }
+
+    #[test]
+    fn ocmd_p_policies() {
+        // Red ON, Blue OFF (one on, one off)
+        assert!(ocmd_case("", "2 0 R"), "default AnyOn");
+        assert!(ocmd_case("/P /AnyOn", "2 0 R"));
+        assert!(!ocmd_case("/P /AllOn", "2 0 R"));
+        assert!(ocmd_case("/P /AnyOff", "2 0 R"));
+        assert!(!ocmd_case("/P /AllOff", "2 0 R"));
+        // Both ON
+        assert!(ocmd_case("/P /AllOn", ""));
+        assert!(!ocmd_case("/P /AnyOff", ""));
+        assert!(!ocmd_case("/P /AllOff", ""));
+        // Both OFF
+        assert!(!ocmd_case("/P /AnyOn", "1 0 R 2 0 R"));
+        assert!(ocmd_case("/P /AllOff", "1 0 R 2 0 R"));
+        assert!(ocmd_case("/P /AnyOff", "1 0 R 2 0 R"));
+    }
+
+    #[test]
+    fn hidden_text_is_not_extracted() {
+        // Hidden OC text is dropped by the shared interpreter, matching
+        // MuPDF (`mutool draw -F text`) and pdf.js.
+        let b = crafted(
+            PROPS,
+            "/OC /LBlue BDC BT /F1 12 Tf 20 100 Td (Secret) Tj ET EMC \
+             BT /F1 12 Tf 20 60 Td (Shown) Tj ET",
+            "/OCGs [1 0 R 2 0 R] /D << /OFF [2 0 R] >>",
+            "null",
+        );
+        let doc = PdfDocument::parse(b).expect("parse");
+        let catalog = rectopdf::document::catalog::Catalog::from_document(&doc).expect("catalog");
+        let dict = catalog.get_page_dict(&doc, 0).expect("page dict");
+        let page = rectopdf::document::page::Page::from_dict(&doc, &dict).expect("page");
+        let ex = rectopdf::text::TextExtractor::extract_from_page(&doc, &page).expect("extract");
+        let text = ex.plain_text();
+        assert!(text.contains("Shown"), "visible text missing: {text:?}");
+        assert!(!text.contains("Secret"), "hidden text leaked: {text:?}");
+    }
 }
 
 #[cfg(not(all(feature = "writer", feature = "render")))]

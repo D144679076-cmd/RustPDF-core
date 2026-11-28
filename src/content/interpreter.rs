@@ -237,41 +237,36 @@ impl ContentInterpreter {
         }
     }
 
-    /// Evaluate the optional-content state of a `BDC` property operand.
+    /// Evaluate the optional-content state of a `BDC /OC` property operand.
     ///
-    /// The operand is either a property dictionary (direct) or a name
-    /// looked up in the page's `/Resources /Properties` dictionary. The
-    /// property dict gates content through its `/OC` key.
+    /// Per ISO 32000-1 §14.6.2 / §8.11.3.2 the property list of an `/OC`
+    /// marked-content sequence *is* the optional content group (`/Type /OCG`)
+    /// or membership dictionary (`/Type /OCMD`): the operand is a name looked
+    /// up in `/Resources /Properties`, whose entry is the OCG reference or
+    /// OCMD itself. (An earlier version wrongly expected a wrapper dictionary
+    /// with an `/OC` key; MuPDF and pdf.js ignore such wrappers and show the
+    /// content.) A direct dictionary operand is evaluated the same way, which
+    /// only has an effect for an inline `/OCMD`.
     fn oc_hides_marked(
         &self,
         props: &PdfObject,
         doc: &PdfDocument,
         resources: Option<&crate::parser::objects::PdfDict>,
     ) -> bool {
-        let props_dict = match props {
-            PdfObject::Dictionary(_) => Some(props.clone()),
+        match props {
             PdfObject::Name(name) => {
                 let properties = resources.and_then(|res| res.get("Properties")).cloned();
                 let properties = properties.and_then(|p| doc.resolve(&p).ok());
-                let PdfObject::Dictionary(pd) = properties.unwrap_or(PdfObject::Null) else {
+                let Some(PdfObject::Dictionary(pd)) = properties else {
                     return false;
                 };
-                pd.get(name).cloned()
+                match pd.get(name) {
+                    Some(entry) => self.oc_hides(entry, Some(doc)),
+                    None => false,
+                }
             }
-            _ => None,
-        };
-        let Some(props_dict) = props_dict else {
-            return false;
-        };
-        let Ok(props_dict) = doc.resolve(&props_dict) else {
-            return false;
-        };
-        let PdfObject::Dictionary(d) = props_dict else {
-            return false;
-        };
-        match d.get("OC") {
-            Some(oc) => self.oc_hides(oc, Some(doc)),
-            None => false,
+            PdfObject::Dictionary(_) => self.oc_hides(props, Some(doc)),
+            _ => false,
         }
     }
 
@@ -680,13 +675,14 @@ impl ContentInterpreter {
             }
 
             // --- Marked Content ---
-            // `BDC` may carry an optional-content property dict whose /OC
-            // entry gates the sequence (ISO 32000-1 §8.11.4.4). The operand
-            // is either an inline dict or a /Properties resource name; hidden
-            // sequences suppress painting until the matching `EMC`.
+            // `/OC <name> BDC` names an optional-content group or membership
+            // dict (via /Resources /Properties) that gates the sequence
+            // (ISO 32000-1 §8.11.4.4); hidden sequences suppress painting
+            // until the matching `EMC`. Other tags never gate content.
             Operator::BeginMarkedContentDict => {
+                let is_oc = matches!(operands.first(), Some(PdfObject::Name(t)) if t == "OC");
                 let hidden = match (operands.get(1), doc, resources) {
-                    (Some(props), Some(doc), res) => self.oc_hides_marked(props, doc, res),
+                    (Some(props), Some(doc), res) if is_oc => self.oc_hides_marked(props, doc, res),
                     _ => false,
                 };
                 self.oc_stack.push(hidden);

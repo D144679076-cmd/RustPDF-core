@@ -93,18 +93,11 @@ fn build(off_blue: bool, locked_blue: bool, ocmd: bool) -> rectopdf::Result<Vec<
     let red = ocg(&mut writer, "Red");
     let blue = ocg(&mut writer, "Blue");
 
-    // Properties resources for the BDC tags. Property dictionaries carry
-    // optional content through an /OC key (ISO 32000-1 §8.11.4.4).
+    // Properties resources for the BDC tags. Per ISO 32000-1 §14.6.2 the
+    // entry IS the OCG (indirect ref) or OCMD, not a wrapper dictionary.
     let properties_id = writer.add_object(PdfObject::Dictionary({
         let mut p = PdfDict::new();
-        p.insert(
-            "LRed".to_owned(),
-            PdfObject::Dictionary({
-                let mut d = PdfDict::new();
-                d.insert("OC".to_owned(), PdfObject::Reference(red, 0));
-                d
-            }),
-        );
+        p.insert("LRed".to_owned(), PdfObject::Reference(red, 0));
         if ocmd {
             let mut ocmd_d = PdfDict::new();
             ocmd_d.insert("Type".to_owned(), PdfObject::Name("OCMD".to_owned()));
@@ -116,23 +109,9 @@ fn build(off_blue: bool, locked_blue: bool, ocmd: bool) -> rectopdf::Result<Vec<
                 ]),
             );
             ocmd_d.insert("Operation".to_owned(), PdfObject::Name("Any".to_owned()));
-            p.insert(
-                "LBlue".to_owned(),
-                PdfObject::Dictionary({
-                    let mut d = PdfDict::new();
-                    d.insert("OC".to_owned(), PdfObject::Dictionary(ocmd_d));
-                    d
-                }),
-            );
+            p.insert("LBlue".to_owned(), PdfObject::Dictionary(ocmd_d));
         } else {
-            p.insert(
-                "LBlue".to_owned(),
-                PdfObject::Dictionary({
-                    let mut d = PdfDict::new();
-                    d.insert("OC".to_owned(), PdfObject::Reference(blue, 0));
-                    d
-                }),
-            );
+            p.insert("LBlue".to_owned(), PdfObject::Reference(blue, 0));
         }
         p
     }));

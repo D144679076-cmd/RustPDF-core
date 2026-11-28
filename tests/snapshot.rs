@@ -124,6 +124,14 @@ fn compare(ours_rgba: &[u8], w: u32, h: u32, ref_: &Ppm) -> (f64, f64) {
     (total / px, divergent / px)
 }
 
+/// Whether `mutool` can be executed (so references could be generated).
+fn mutool_available() -> bool {
+    std::process::Command::new("mutool")
+        .arg("-v")
+        .output()
+        .is_ok()
+}
+
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -243,6 +251,34 @@ fn snapshots_match_mupdf_reference() {
         }
     }
 
+    // Gate-visible summary line (scripts/full-gate.sh greps for this prefix).
+    eprintln!(
+        "SNAPSHOT-SUMMARY: compared={} skipped={}",
+        compared,
+        skipped.len()
+    );
+    // With `mutool` installed the references can be generated, so a missing
+    // reference means the check silently compared nothing: fail loudly.
+    // Set RECTO_ALLOW_MISSING_REFS=1 to opt out (e.g. a partial local run).
+    let missing_refs = skipped
+        .iter()
+        .filter(|s| s.contains("no reference"))
+        .count();
+    if missing_refs > 0
+        && mutool_available()
+        && std::env::var_os("RECTO_ALLOW_MISSING_REFS").is_none()
+    {
+        failures.push_str(&format!(
+            "FAIL {} page(s) have no MuPDF reference although `mutool` is installed; \
+             run tests/gen_snapshot_refs.sh (first: {})\n",
+            missing_refs,
+            skipped
+                .iter()
+                .find(|s| s.contains("no reference"))
+                .map(String::as_str)
+                .unwrap_or("")
+        ));
+    }
     eprintln!(
         "Snapshot harness: {} pages compared, {} skipped {}",
         compared,
