@@ -2,6 +2,8 @@
 //! resolver wiring (L4) and transactional conversion (L7).
 
 use super::pdfa_fonts_tests::{convert, dict_at, font_violations, one_page_pdf, stream};
+use crate::compliance::pdfa::{convert_to_pdfa_1b, validate_pdfa_1b};
+use crate::editor::PdfEditor;
 use crate::parser::objects::{PdfDocument, PdfObject};
 
 const HELV: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
@@ -256,4 +258,30 @@ fn directory_resolver_supplies_unregistered_font() {
     assert!(has_file(&doc, 5));
     // Cleared again: back to failing.
     assert!(convert(pdf).is_err());
+}
+
+// ── L7: transactional conversion ─────────────────────────────────────────────
+
+#[test]
+fn failed_conversion_leaves_editor_untouched() {
+    let pdf = one_page_pdf(
+        "<< /Font << /F1 5 0 R /F2 6 0 R >> >>",
+        &[
+            HELV,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /NoSuchFontAnywhere >>",
+        ],
+    );
+    let mut editor = PdfEditor::open(pdf).unwrap();
+    let before = editor.save_new().unwrap();
+
+    // Output intent, XMP and (here) the Helvetica embed run before the failure.
+    assert!(
+        convert_to_pdfa_1b(&mut editor).is_err(),
+        "unresolvable font must fail conversion"
+    );
+    let after = editor.save_new().unwrap();
+    assert_eq!(before, after, "editor changed by failed conversion");
+
+    let doc = PdfDocument::parse(after).unwrap();
+    assert!(!validate_pdfa_1b(&doc).unwrap().is_empty());
 }

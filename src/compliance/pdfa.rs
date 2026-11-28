@@ -83,17 +83,14 @@ pub fn validate_pdfa_3b(doc: &PdfDocument) -> Result<Vec<PdfAViolation>> {
 ///
 /// Adds sRGB output intent, XMP metadata, removes JavaScript and embeds a
 /// font program for every unembedded font (see [`super::pdfa_fonts`]); fails
-/// with an error naming the font if no program can be resolved.
+/// with an error naming the font if no program can be resolved. Conversion is
+/// transactional: on error the editor is left exactly as before the call.
 /// Requires an Enterprise license.
 #[cfg(feature = "writer")]
 pub fn convert_to_pdfa_1b(editor: &mut PdfEditor) -> Result<()> {
     #[cfg(feature = "crypto")]
     crate::license::require(crate::license::Tier::Enterprise, "pdfa")?;
-    add_output_intents(editor)?;
-    add_xmp_metadata(editor, 1, 'B')?;
-    remove_javascript(editor)?;
-    embed_missing_fonts(editor)?;
-    Ok(())
+    convert_transactional(editor, 1)
 }
 
 /// Convert a PDF document to PDF/A-2b conformance in place.
@@ -105,11 +102,28 @@ pub fn convert_to_pdfa_1b(editor: &mut PdfEditor) -> Result<()> {
 pub fn convert_to_pdfa_2b(editor: &mut PdfEditor) -> Result<()> {
     #[cfg(feature = "crypto")]
     crate::license::require(crate::license::Tier::Enterprise, "pdfa")?;
-    add_output_intents(editor)?;
-    add_xmp_metadata(editor, 2, 'B')?;
-    remove_javascript(editor)?;
-    embed_missing_fonts(editor)?;
-    Ok(())
+    convert_transactional(editor, 2)
+}
+
+/// Run all conversion steps; on any error restore the editor's pending state.
+///
+/// The writer pool (every pending new/replaced object and the id cursor) is
+/// snapshotted first and restored on failure, so a failed conversion leaves the
+/// editor exactly as it was — a later save is byte-identical to one made before
+/// the call. Undo/redo history is not touched (conversion records no checkpoint).
+#[cfg(feature = "writer")]
+fn convert_transactional(editor: &mut PdfEditor, part: u8) -> Result<()> {
+    let snapshot = editor.writer.snapshot();
+    let result = (|| {
+        add_output_intents(editor)?;
+        add_xmp_metadata(editor, part, 'B')?;
+        remove_javascript(editor)?;
+        embed_missing_fonts(editor)
+    })();
+    if result.is_err() {
+        editor.writer.restore(snapshot);
+    }
+    result
 }
 
 /// Convert a PDF document to PDF/A-3b conformance in place.
