@@ -169,13 +169,15 @@ fn decode_bitmap_template0(
             (&bitmap[(i - 1) as usize], &bitmap[(i - 2) as usize])
         };
         // Fill contextLabel with pixels above/right of (X).
-        let mut context_label: u32 = ((row2[0] as u32) << 13)
-            | ((row2[1] as u32) << 12)
-            | ((row2[2] as u32) << 11)
-            | ((row1[0] as u32) << 7)
-            | ((row1[1] as u32) << 6)
-            | ((row1[2] as u32) << 5)
-            | ((row1[3] as u32) << 4);
+        // Narrow bitmaps (w < 4) read missing neighbours as 0 (R1).
+        let at = |r: &[u8], k: usize| u32::from(r.get(k).copied().unwrap_or(0));
+        let mut context_label: u32 = (at(row2, 0) << 13)
+            | (at(row2, 1) << 12)
+            | (at(row2, 2) << 11)
+            | (at(row1, 0) << 7)
+            | (at(row1, 1) << 6)
+            | (at(row1, 2) << 5)
+            | (at(row1, 3) << 4);
         for j in 0..w {
             let pixel = decoder.read_bit(contexts, context_label as usize);
             row[j] = pixel as u8;

@@ -16,6 +16,15 @@ use super::huffman::{get_custom_huffman_table, HuffmanTable};
 use crate::error::{PdfError, Result};
 use std::collections::HashMap;
 
+/// Largest symbol width/height accepted in a symbol dictionary (hostile
+/// streams must not trigger huge allocations).
+const MAX_SYMBOL_DIM: i32 = 1 << 16;
+
+/// Unwrap the Huffman table set of a Huffman-coded region (R1: no `expect`).
+fn need_tables<T>(tables: Option<T>) -> Result<T> {
+    tables.ok_or_else(|| PdfError::filter_error(0, "JBIG2: Huffman tables missing"))
+}
+
 /// Huffman tables selected for a symbol dictionary segment
 /// (reference `getSymbolDictionaryHuffmanTables` result).
 pub struct SymbolDictHuffmanTables {
@@ -371,9 +380,10 @@ pub fn decode_symbol_dictionary(
         symbol_code_length = symbol_code_length.max(1);
     }
 
+    let mut decoded_symbols: u64 = 0;
     while (new_symbols.len() as u32) < number_of_new_symbols {
         let delta_height = if huffman {
-            let tables = huffman_tables.expect("tables present when huffman");
+            let tables = need_tables(huffman_tables)?;
             let r = cx.reader_mut()?;
             match tables.table_delta_height.decode(r)? {
                 Some(v) => v as i32,
@@ -383,14 +393,17 @@ pub fn decode_symbol_dictionary(
             decode_integer(&mut cx.cache, ctx::IADH, &mut cx.decoder) // 6.5.6
                 .ok_or_else(|| PdfError::filter_error(0, "JBIG2: IADH overflow"))?
         };
-        current_height += delta_height;
+        current_height = current_height.wrapping_add(delta_height);
+        if !(0..=MAX_SYMBOL_DIM).contains(&current_height) {
+            return Err(PdfError::filter_error(0, "JBIG2: symbol height out of range"));
+        }
         let mut current_width: i32 = 0;
         let mut total_width: u32 = 0;
         let first_symbol = symbol_widths.len();
 
         loop {
             let delta_width = if huffman {
-                let tables = huffman_tables.expect("tables present when huffman");
+                let tables = need_tables(huffman_tables)?;
                 let r = cx.reader_mut()?;
                 match tables.table_delta_width.decode(r)? {
                     Some(v) => v as i32,
@@ -403,8 +416,18 @@ pub fn decode_symbol_dictionary(
                     None => break, // OOB
                 }
             };
-            current_width += delta_width;
-            total_width += current_width as u32;
+            current_width = current_width.wrapping_add(delta_width);
+            if !(0..=MAX_SYMBOL_DIM).contains(&current_width) {
+                return Err(PdfError::filter_error(0, "JBIG2: symbol width out of range"));
+            }
+            decoded_symbols += 1;
+            if decoded_symbols > u64::from(number_of_new_symbols) {
+                return Err(PdfError::filter_error(
+                    0,
+                    "JBIG2: more symbols than SDNUMNEWSYMS (missing OOB)",
+                ));
+            }
+            total_width = total_width.saturating_add(current_width as u32);
 
             if refinement {
                 // 6.5.8.2 Refinement/aggregate-coded symbol bitmap
@@ -587,7 +610,7 @@ pub fn decode_symbol_dictionary(
 
         if huffman && !refinement {
             // 6.5.9 Height class collective bitmap
-            let tables = huffman_tables.expect("tables present when huffman");
+            let tables = need_tables(huffman_tables)?;
             let r = cx.reader_mut()?;
             let bitmap_size = tables
                 .table_bitmap_size
@@ -707,7 +730,7 @@ pub fn decode_text_region(
     }
 
     let mut strip_t: i32 = -if huffman {
-        let tables = huffman_tables.expect("tables present when huffman");
+        let tables = need_tables(huffman_tables)?;
         let r = cx.reader_mut()?;
         tables
             .table_delta_t
@@ -723,7 +746,7 @@ pub fn decode_text_region(
     let mut owned_symbols: Vec<Bitmap> = Vec::new();
     while i < number_of_symbol_instances {
         let delta_t = if huffman {
-            let tables = huffman_tables.expect("tables present when huffman");
+            let tables = need_tables(huffman_tables)?;
             let r = cx.reader_mut()?;
             tables
                 .table_delta_t
@@ -734,10 +757,10 @@ pub fn decode_text_region(
             decode_integer(&mut cx.cache, ctx::IADT, &mut cx.decoder)
                 .ok_or_else(|| PdfError::filter_error(0, "JBIG2: IADT overflow"))?
         };
-        strip_t += delta_t;
+        strip_t = strip_t.wrapping_add(delta_t);
 
         let delta_first_s = if huffman {
-            let tables = huffman_tables.expect("tables present when huffman");
+            let tables = need_tables(huffman_tables)?;
             let r = cx.reader_mut()?;
             tables
                 .table_first_s
@@ -748,7 +771,7 @@ pub fn decode_text_region(
             decode_integer(&mut cx.cache, ctx::IAFS, &mut cx.decoder) // 6.4.7
                 .ok_or_else(|| PdfError::filter_error(0, "JBIG2: IAFS overflow"))?
         };
-        first_s += delta_first_s;
+        first_s = first_s.wrapping_add(delta_first_s);
         let mut current_s = first_s;
 
         loop {
@@ -764,7 +787,7 @@ pub fn decode_text_region(
             }
             let t = (strip_size as i64 * strip_t as i64 + current_t as i64) as i32;
             let symbol_id: u32 = if huffman {
-                let tables = huffman_tables.expect("tables present when huffman");
+                let tables = need_tables(huffman_tables)?;
                 let r = cx.reader_mut()?;
                 tables
                     .symbol_id_table
@@ -930,7 +953,7 @@ pub fn decode_text_region(
                         *cell = combine_bit(combination_operator, *cell, sv);
                     }
                 }
-                current_s += symbol_height - 1;
+                current_s = current_s.wrapping_add(symbol_height).wrapping_sub(1);
             } else {
                 for t2 in 0..symbol_height {
                     let row_idx = offset_t + t2;
@@ -950,12 +973,12 @@ pub fn decode_text_region(
                         *cell = combine_bit(combination_operator, *cell, sv);
                     }
                 }
-                current_s += symbol_width - 1;
+                current_s = current_s.wrapping_add(symbol_width).wrapping_sub(1);
             }
             i += 1;
 
             let delta_s = if huffman {
-                let tables = huffman_tables.expect("tables present when huffman");
+                let tables = need_tables(huffman_tables)?;
                 let r = cx.reader_mut()?;
                 match tables.table_delta_s.decode(r)? {
                     Some(v) => v as i32,
@@ -968,7 +991,7 @@ pub fn decode_text_region(
                     None => break, // OOB
                 }
             };
-            current_s += delta_s + ds_offset;
+            current_s = current_s.wrapping_add(delta_s).wrapping_add(ds_offset);
         }
     }
     Ok(bitmap)

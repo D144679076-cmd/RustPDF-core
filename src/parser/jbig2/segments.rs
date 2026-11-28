@@ -421,6 +421,9 @@ impl Visitor {
 
     /// Build a [`DecodeCtx`] over the segment's data window.
     fn region_ctx<'a>(&self, data: &'a [u8], start: usize, end: usize) -> DecodeCtx<'a> {
+        // Clamp so a segment length that overruns the stream never panics (R1).
+        let end = end.min(data.len());
+        let start = start.min(end);
         let mut cx = DecodeCtx::new(&super::dec::DecodingContext::new(data, start, end), None);
         cx.data = &data[start..end];
         cx
@@ -432,8 +435,10 @@ impl Visitor {
 pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<()> {
     let header = &segment.header;
     let data = segment.data;
-    let end = segment.end;
-    let mut position = segment.start;
+    // A truncated stream can leave the declared segment length past the
+    // data; clamp so every window below stays in bounds (R1).
+    let end = segment.end.min(data.len());
+    let mut position = segment.start.min(end);
 
     match header.kind {
         0 => {
@@ -727,7 +732,7 @@ pub fn process_segment(segment: &Segment<'_>, visitor: &mut Visitor) -> Result<(
                 &at,
                 &mut cx.decoder,
                 &mut cx.cache,
-                &data[position..end],
+                data.get(position..end).unwrap_or(&[]),
                 None,
             )?;
             if header.kind == 36 {

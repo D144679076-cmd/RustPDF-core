@@ -24,7 +24,11 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// New reader over `data[start..end]`.
+    ///
+    /// `end` is clamped to `data.len()` so a segment length that overruns
+    /// the stream reads as end-of-data instead of panicking (R1).
     pub fn new(data: &'a [u8], start: usize, end: usize) -> Self {
+        let end = end.min(data.len());
         Reader {
             data,
             start,
@@ -303,12 +307,13 @@ pub fn combine_bit(op: u8, dst: u8, src: u8) -> u8 {
     }
 }
 
-/// floor(log2(x)); 0 for x <= 1 (reference `log2` helper).
+/// ceil(log2(x)); 0 for x <= 1 (reference `log2` helper, pdf.js
+/// `Math.ceil(Math.log2(x))`): the bit width of a symbol/pattern index.
 pub fn log2(x: usize) -> u32 {
     if x <= 1 {
         0
     } else {
-        31 - (x as u32).leading_zeros()
+        usize::BITS - (x - 1).leading_zeros()
     }
 }
 
