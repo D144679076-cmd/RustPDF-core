@@ -4,24 +4,6 @@ use super::pdfa::PdfAViolation;
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
 
-// Standard 14 PDF fonts exempt from embedding requirements (ISO 32000-1 §9.6.2.2).
-const STANDARD_14_FONTS: &[&str] = &[
-    "Helvetica",
-    "Helvetica-Bold",
-    "Helvetica-Oblique",
-    "Helvetica-BoldOblique",
-    "Times-Roman",
-    "Times-Bold",
-    "Times-Italic",
-    "Times-BoldItalic",
-    "Courier",
-    "Courier-Bold",
-    "Courier-Oblique",
-    "Courier-BoldOblique",
-    "Symbol",
-    "ZapfDingbats",
-];
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Validation helpers
 // ─────────────────────────────────────────────────────────────────────────────
@@ -47,87 +29,6 @@ pub(super) fn check_encryption(doc: &PdfDocument, v: &mut Vec<PdfAViolation>) ->
             description: "PDF/A does not permit encryption".to_owned(),
             obj_id: None,
         });
-    }
-    Ok(())
-}
-
-pub(super) fn check_font_embedding(doc: &PdfDocument, v: &mut Vec<PdfAViolation>) -> Result<()> {
-    use crate::document::catalog::Catalog;
-
-    let catalog = Catalog::from_document(doc)?;
-    let page_count = catalog.page_count;
-
-    for i in 0..page_count {
-        let page_dict = catalog.get_page_dict(doc, i)?;
-
-        let resources = match page_dict.get("Resources") {
-            Some(resources_ref) => doc.resolve(resources_ref)?,
-            None => continue,
-        };
-
-        let font_map = match resources.as_dict().and_then(|d| d.get("Font")) {
-            Some(font_ref) => {
-                let resolved = doc.resolve(font_ref)?;
-                match resolved {
-                    PdfObject::Dictionary(d) => d,
-                    _ => continue,
-                }
-            }
-            None => continue,
-        };
-
-        for (font_name, font_ref) in &font_map {
-            let font_obj = doc.resolve(font_ref)?;
-            let font_dict = match font_obj.as_dict() {
-                Some(d) => d.clone(),
-                None => continue,
-            };
-
-            let base_font = match font_dict.get("BaseFont") {
-                Some(PdfObject::Name(n)) => n.as_str(),
-                _ => "",
-            };
-
-            if STANDARD_14_FONTS.contains(&base_font) {
-                continue;
-            }
-
-            if !font_dict.contains_key("FontDescriptor") {
-                v.push(PdfAViolation {
-                    rule: "6.2.2".to_owned(),
-                    description: format!(
-                        "Font '{}' on page {} has no FontDescriptor",
-                        font_name, i
-                    ),
-                    obj_id: match font_ref {
-                        PdfObject::Reference(n, _) => Some(*n),
-                        _ => None,
-                    },
-                });
-                continue;
-            }
-
-            if let Some(PdfObject::Reference(desc_id, _)) = font_dict.get("FontDescriptor") {
-                let desc_obj = doc.get_object(*desc_id)?;
-                let desc_dict = match desc_obj.as_dict() {
-                    Some(d) => d.clone(),
-                    None => continue,
-                };
-                let has_file = desc_dict.contains_key("FontFile")
-                    || desc_dict.contains_key("FontFile2")
-                    || desc_dict.contains_key("FontFile3");
-                if !has_file {
-                    v.push(PdfAViolation {
-                        rule: "6.2.2".to_owned(),
-                        description: format!(
-                            "Font '{}' FontDescriptor missing embedded font file",
-                            font_name
-                        ),
-                        obj_id: Some(*desc_id),
-                    });
-                }
-            }
-        }
     }
     Ok(())
 }

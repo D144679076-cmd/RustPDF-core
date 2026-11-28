@@ -4,9 +4,10 @@
 //! Validation is read-only; conversion requires the `writer` feature and an
 //! Enterprise license (when the `crypto` feature is enabled).
 
+use super::pdfa_font_check::check_font_embedding;
 use super::pdfa_validate::{
-    check_encryption, check_font_embedding, check_no_external_streams, check_no_javascript,
-    check_no_transparency, check_output_intents, check_xmp_metadata,
+    check_encryption, check_no_external_streams, check_no_javascript, check_no_transparency,
+    check_output_intents, check_xmp_metadata,
 };
 #[cfg(feature = "writer")]
 use crate::error::PdfError;
