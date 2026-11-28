@@ -3,11 +3,13 @@
 //! PDF/A requires every font program to be embedded, including the Standard 14.
 //! [`embed_missing_fonts`] walks every font dictionary reachable from page
 //! `/Resources` (inherited ones included), Form XObjects (recursively, with a
-//! cycle guard), annotation appearance streams and the AcroForm `/DR`, and for
-//! each simple font lacking `/FontFile`, `/FontFile2` or `/FontFile3`:
+//! cycle guard), tiling patterns, ExtGState `/Font`, Type3 glyph resources,
+//! annotation appearance streams and the AcroForm `/DR` (the walker lives in
+//! `pdfa_font_walk`), and for each simple font lacking `/FontFile`, `/FontFile2` or `/FontFile3`:
 //!
 //! 1. resolves a font program via [`crate::fonts::font_resolver::resolve_strict`]
-//!    (runtime-registered host font, then the bundled Liberation faces);
+//!    (runtime-registered host font, then the directory set with
+//!    `set_font_directory` (native), then the bundled Liberation faces);
 //! 2. embeds it whole as a Flate-compressed `/FontFile2` (`/Length1` set);
 //! 3. creates or completes the `/FontDescriptor` from the program's metrics;
 //! 4. keeps a consistent existing `/Widths`, otherwise rebuilds
@@ -30,52 +32,23 @@ use crate::parser::objects::{PdfDict, PdfObject};
 use crate::writer::streams::make_flate_stream;
 
 /// Upper bound on `/Parent` and reference-chain hops (guards malformed loops).
-const MAX_HOPS: usize = 64;
+pub(super) const MAX_HOPS: usize = 64;
 
 /// Traversal state shared across pages.
 #[derive(Default)]
-struct Ctx {
-    visited_forms: HashSet<u32>,
-    visited_fonts: HashSet<u32>,
+pub(super) struct Ctx {
+    pub(super) visited_forms: HashSet<u32>,
+    pub(super) visited_fonts: HashSet<u32>,
     /// Lower-cased `/BaseFont` → object id of the already-embedded `/FontFile2`.
     file_cache: HashMap<String, u32>,
 }
 
-/// Embed a font program for every unembedded font reachable from the document.
-///
-/// Called by the PDF/A converters. Fails with the offending font's name if a
-/// font cannot be embedded; the editor may then hold partial changes and
-/// should be discarded by the caller.
-///
-/// # Errors
-///
-/// Returns [`PdfError::InvalidToken`] (offset = the font object's file offset,
-/// or 0 for objects created in this session) when no font program resolves for a
-/// font, when its program cannot be parsed, or when it is a non-embedded
-/// composite (Type0) font, which cannot be substituted safely.
-pub(crate) fn embed_missing_fonts(editor: &mut PdfEditor) -> Result<()> {
-    let mut ctx = Ctx::default();
-
-    for i in 0..editor.page_count()? {
-        let (page_id, page) = editor.get_page_dict(i)?;
-        if let Some((owner_id, res)) = find_resources(editor, page_id, &page)? {
-            if let Some(new_res) = process_resources(editor, &mut ctx, res)? {
-                let mut owner = dict_of(&editor.get_object(owner_id)?);
-                owner.insert("Resources".to_owned(), PdfObject::Dictionary(new_res));
-                editor.replace_object(owner_id, PdfObject::Dictionary(owner));
-            }
-        }
-        process_annotations(editor, &mut ctx, &page)?;
-    }
-    process_acroform_dr(editor, &mut ctx)
-}
-
-fn dict_of(obj: &PdfObject) -> PdfDict {
+pub(super) fn dict_of(obj: &PdfObject) -> PdfDict {
     obj.as_dict().cloned().unwrap_or_default()
 }
 
 /// Follow references through the editor's copy-on-write view.
-fn resolve(editor: &PdfEditor, obj: &PdfObject) -> Result<PdfObject> {
+pub(super) fn resolve(editor: &PdfEditor, obj: &PdfObject) -> Result<PdfObject> {
     let mut cur = obj.clone();
     for _ in 0..MAX_HOPS {
         match cur {
@@ -84,214 +57,6 @@ fn resolve(editor: &PdfEditor, obj: &PdfObject) -> Result<PdfObject> {
         }
     }
     Err(PdfError::invalid_token(0, "reference chain too deep"))
-}
-
-/// Find a page's `/Resources`, walking `/Parent` for inherited ones.
-///
-/// Returns the object id of the node that owns the entry (so a rewritten direct
-/// dictionary can be stored back there) and the raw `/Resources` value.
-fn find_resources(
-    editor: &PdfEditor,
-    page_id: u32,
-    page: &PdfDict,
-) -> Result<Option<(u32, PdfObject)>> {
-    let mut id = page_id;
-    let mut node = page.clone();
-    for _ in 0..MAX_HOPS {
-        if let Some(res) = node.get("Resources") {
-            return Ok(Some((id, res.clone())));
-        }
-        match node.get("Parent") {
-            Some(PdfObject::Reference(pid, _)) => {
-                id = *pid;
-                node = dict_of(&editor.get_object(id)?);
-            }
-            _ => return Ok(None),
-        }
-    }
-    Ok(None)
-}
-
-/// Embed fonts reachable from a `/Resources` value.
-///
-/// For an indirect resources dictionary, changes are written back in place and
-/// `None` is returned. For a direct one, the rewritten dictionary is returned
-/// (only when something changed) for the caller to store.
-fn process_resources(
-    editor: &mut PdfEditor,
-    ctx: &mut Ctx,
-    res: PdfObject,
-) -> Result<Option<PdfDict>> {
-    let (res_id, mut dict) = match &res {
-        PdfObject::Reference(id, _) => match resolve(editor, &res)? {
-            PdfObject::Dictionary(d) => (Some(*id), d),
-            _ => return Ok(None),
-        },
-        PdfObject::Dictionary(d) => (None, d.clone()),
-        _ => return Ok(None),
-    };
-    let mut changed = false;
-
-    match dict.get("Font").cloned() {
-        Some(PdfObject::Reference(fid, _)) => {
-            if let PdfObject::Dictionary(mut map) = editor.get_object(fid)? {
-                if process_font_map(editor, ctx, &mut map)? {
-                    editor.replace_object(fid, PdfObject::Dictionary(map));
-                }
-            }
-        }
-        Some(PdfObject::Dictionary(mut map)) => {
-            if process_font_map(editor, ctx, &mut map)? {
-                dict.insert("Font".to_owned(), PdfObject::Dictionary(map));
-                changed = true;
-            }
-        }
-        _ => {}
-    }
-
-    if let Some(xo) = dict.get("XObject") {
-        if let PdfObject::Dictionary(map) = resolve(editor, xo)? {
-            for v in map.values() {
-                if let PdfObject::Reference(id, _) = v {
-                    process_form(editor, ctx, *id)?;
-                }
-            }
-        }
-    }
-
-    match (changed, res_id) {
-        (true, Some(id)) => {
-            editor.replace_object(id, PdfObject::Dictionary(dict));
-            Ok(None)
-        }
-        (true, None) => Ok(Some(dict)),
-        _ => Ok(None),
-    }
-}
-
-/// Embed every font in a `/Font` resource map; returns whether the map changed
-/// (only direct font dictionaries change the map — indirect ones are replaced
-/// in place).
-fn process_font_map(editor: &mut PdfEditor, ctx: &mut Ctx, map: &mut PdfDict) -> Result<bool> {
-    let mut changed = false;
-    let entries: Vec<(String, PdfObject)> =
-        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for (key, val) in entries {
-        match val {
-            PdfObject::Reference(id, _) => {
-                if !ctx.visited_fonts.insert(id) {
-                    continue;
-                }
-                if let PdfObject::Dictionary(fd) = editor.get_object(id)? {
-                    if let Some(new_fd) = embed_font(editor, ctx, &fd, Some(id))? {
-                        editor.replace_object(id, PdfObject::Dictionary(new_fd));
-                    }
-                }
-            }
-            PdfObject::Dictionary(fd) => {
-                if let Some(new_fd) = embed_font(editor, ctx, &fd, None)? {
-                    map.insert(key, PdfObject::Dictionary(new_fd));
-                    changed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(changed)
-}
-
-/// Process a Form XObject (or appearance stream) and its nested resources.
-fn process_form(editor: &mut PdfEditor, ctx: &mut Ctx, id: u32) -> Result<()> {
-    if !ctx.visited_forms.insert(id) {
-        return Ok(());
-    }
-    let stream = match editor.get_object(id)? {
-        PdfObject::Stream(s) => s,
-        _ => return Ok(()),
-    };
-    if stream.dict.get("Subtype").and_then(|o| o.as_name()) == Some("Image") {
-        return Ok(());
-    }
-    if let Some(res) = stream.dict.get("Resources").cloned() {
-        if let Some(new_res) = process_resources(editor, ctx, res)? {
-            let mut s = stream;
-            s.dict
-                .insert("Resources".to_owned(), PdfObject::Dictionary(new_res));
-            editor.replace_object(id, PdfObject::Stream(s));
-        }
-    }
-    Ok(())
-}
-
-/// Visit the appearance streams (`/AP` `/N`, `/D`, `/R`) of every annotation.
-fn process_annotations(editor: &mut PdfEditor, ctx: &mut Ctx, page: &PdfDict) -> Result<()> {
-    let annots = match page.get("Annots") {
-        Some(a) => match resolve(editor, a)? {
-            PdfObject::Array(v) => v,
-            _ => return Ok(()),
-        },
-        None => return Ok(()),
-    };
-    for a in annots {
-        let annot = dict_of(&resolve(editor, &a)?);
-        let ap = match annot.get("AP") {
-            Some(ap) => dict_of(&resolve(editor, ap)?),
-            None => continue,
-        };
-        for key in ["N", "D", "R"] {
-            let Some(entry) = ap.get(key) else { continue };
-            match entry {
-                PdfObject::Reference(id, _) => match editor.get_object(*id)? {
-                    PdfObject::Stream(_) => process_form(editor, ctx, *id)?,
-                    PdfObject::Dictionary(states) => {
-                        for v in states.values() {
-                            if let PdfObject::Reference(sid, _) = v {
-                                process_form(editor, ctx, *sid)?;
-                            }
-                        }
-                    }
-                    _ => {}
-                },
-                PdfObject::Dictionary(states) => {
-                    for v in states.values() {
-                        if let PdfObject::Reference(sid, _) = v {
-                            process_form(editor, ctx, *sid)?;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Embed fonts in the AcroForm default resources (`/AcroForm /DR`).
-fn process_acroform_dr(editor: &mut PdfEditor, ctx: &mut Ctx) -> Result<()> {
-    let cat_id = editor.catalog_id;
-    let mut catalog = dict_of(&editor.get_object(cat_id)?);
-    let Some(acro) = catalog.get("AcroForm").cloned() else {
-        return Ok(());
-    };
-    let (acro_id, mut acro_dict) = match &acro {
-        PdfObject::Reference(id, _) => (Some(*id), dict_of(&resolve(editor, &acro)?)),
-        PdfObject::Dictionary(d) => (None, d.clone()),
-        _ => return Ok(()),
-    };
-    let Some(dr) = acro_dict.get("DR").cloned() else {
-        return Ok(());
-    };
-    if let Some(new_dr) = process_resources(editor, ctx, dr)? {
-        acro_dict.insert("DR".to_owned(), PdfObject::Dictionary(new_dr));
-        match acro_id {
-            Some(id) => editor.replace_object(id, PdfObject::Dictionary(acro_dict)),
-            None => {
-                catalog.insert("AcroForm".to_owned(), PdfObject::Dictionary(acro_dict));
-                editor.replace_object(cat_id, PdfObject::Dictionary(catalog));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn has_font_file(desc: &PdfDict) -> bool {
@@ -314,7 +79,7 @@ fn strip_subset_tag(name: &str) -> &str {
 }
 
 /// Embed a program into one font dictionary. `Ok(None)` means nothing to do.
-fn embed_font(
+pub(super) fn embed_font(
     editor: &mut PdfEditor,
     ctx: &mut Ctx,
     font: &PdfDict,
@@ -328,7 +93,7 @@ fn embed_font(
         .to_owned();
 
     match subtype {
-        "Type3" => return Ok(None),
+        "Type3" => return embed_type3_resources(editor, ctx, font),
         "Type0" => return check_type0(editor, font, font_id, &base_font),
         _ => {}
     }
@@ -357,7 +122,8 @@ fn embed_font(
             font_id,
             format!(
                 "cannot embed font '{base_font}': no font program available \
-                 (not registered via register_font and no bundled substitute)"
+                 (not registered via register_font, not in the configured font directory, \
+                 and no bundled substitute)"
             ),
         )
     })?;
@@ -429,6 +195,24 @@ fn embed_font(
 
     apply_widths(editor, font, &mut out, &ttf, encoding.as_ref())?;
     Ok(Some(out))
+}
+
+/// Type3 glyphs are inline, but their `/Resources` may select other fonts.
+fn embed_type3_resources(
+    editor: &mut PdfEditor,
+    ctx: &mut Ctx,
+    font: &PdfDict,
+) -> Result<Option<PdfDict>> {
+    let Some(res) = font.get("Resources").cloned() else {
+        return Ok(None);
+    };
+    Ok(
+        super::pdfa_font_walk::process_resources(editor, ctx, res)?.map(|new_res| {
+            let mut out = font.clone();
+            out.insert("Resources".to_owned(), PdfObject::Dictionary(new_res));
+            out
+        }),
+    )
 }
 
 /// Reject non-embedded CID fonts: CID→glyph mapping cannot be inferred.

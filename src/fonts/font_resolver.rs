@@ -261,8 +261,9 @@ fn embedded_font_bytes(family: &str, bold: bool, italic: bool) -> Option<&'stati
 }
 
 /// Strict font lookup used where a wrong substitute is worse than none (PDF/A
-/// embedding): runtime-registered fonts first, then the bundled faces for a
-/// known family. Unlike [`EmbeddedFontResolver::resolve`] there is **no**
+/// embedding): runtime-registered fonts first, then (native only) the font
+/// directory configured with [`set_font_directory`], then the bundled faces for
+/// a known family. Unlike [`EmbeddedFontResolver::resolve`] there is **no**
 /// DejaVu catch-all, and `Symbol`/`ZapfDingbats` are not served from bundled data.
 ///
 /// `name` is a PDF `/BaseFont` (a `ABCDEF+` subset prefix is ignored).
@@ -273,6 +274,10 @@ pub fn resolve_strict(name: &str) -> Option<Vec<u8>> {
         _ => name,
     };
     if let Some(data) = lookup_registered(name) {
+        return Some(data);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(data) = lookup_in_font_directory(name) {
         return Some(data);
     }
     let (family, bold, italic) = normalize_font_name(name);
@@ -338,6 +343,29 @@ impl FontResolver for EmbeddedFontResolver {
 
 // ─── DirectoryFontResolver (native only) ──────────────────────────────────────
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static FONT_DIRECTORY: std::cell::RefCell<Option<DirectoryFontResolver>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Configure (or, with `None`, clear) the font directory consulted by
+/// [`resolve_strict`] — and therefore by the PDF/A converters — for this thread.
+///
+/// The directory is indexed recursively for `.ttf`/`.otf` files. Lookup order in
+/// [`resolve_strict`] is: [`register_font`] → this directory → bundled faces.
+/// Native only; WASM hosts use `register_font`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_font_directory(root: Option<&std::path::Path>) {
+    let resolver = root.map(DirectoryFontResolver::new);
+    FONT_DIRECTORY.with(|d| *d.borrow_mut() = resolver);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lookup_in_font_directory(name: &str) -> Option<Vec<u8>> {
+    FONT_DIRECTORY.with(|d| d.borrow().as_ref().and_then(|r| r.lookup_exact(name)))
+}
+
 /// Resolves fonts by walking a `core-fonts` directory at runtime.
 ///
 /// Covers all 186 fonts in the ONLYOFFICE core-fonts repository.
@@ -371,6 +399,36 @@ impl DirectoryFontResolver {
             index,
             fallback: EmbeddedFontResolver,
         }
+    }
+
+    /// Directory-only lookup (no bundled/DejaVu fallback): `None` unless a file
+    /// in the directory matches `name`.
+    ///
+    /// Tries the normalised name, the name without a trailing `MT`, and each of
+    /// those with `regular` appended (`NotoSans` matches `NotoSans-Regular.ttf`).
+    pub fn lookup_exact(&self, name: &str) -> Option<Vec<u8>> {
+        let key = normalize_for_index(name);
+        let no_mt = key.strip_suffix("mt").unwrap_or(&key).to_owned();
+        let candidates = [
+            key.clone(),
+            no_mt.clone(),
+            format!("{key}regular"),
+            format!("{no_mt}regular"),
+        ];
+        for cand in &candidates {
+            if let Some(path) = self.index.get(cand) {
+                match std::fs::read(path) {
+                    Ok(data) => return Some(data),
+                    Err(e) => log::warn!(
+                        "font read failed for '{}' at {}: {}",
+                        name,
+                        path.display(),
+                        e
+                    ),
+                }
+            }
+        }
+        None
     }
 }
 

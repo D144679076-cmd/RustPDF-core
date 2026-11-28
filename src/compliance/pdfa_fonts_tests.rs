@@ -10,7 +10,7 @@ use crate::fonts::font_resolver::register_font;
 use crate::parser::objects::{PdfDict, PdfDocument, PdfObject};
 
 /// Assemble a PDF from object bodies; object `n` is `objs[n - 1]`, Root is 1.
-fn build_pdf(objs: &[&str]) -> Vec<u8> {
+pub(super) fn build_pdf(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objs.iter().enumerate() {
@@ -33,7 +33,7 @@ fn build_pdf(objs: &[&str]) -> Vec<u8> {
     out
 }
 
-fn stream(dict_extra: &str, data: &str) -> String {
+pub(super) fn stream(dict_extra: &str, data: &str) -> String {
     format!(
         "<< {} /Length {} >>\nstream\n{}\nendstream",
         dict_extra,
@@ -43,7 +43,7 @@ fn stream(dict_extra: &str, data: &str) -> String {
 }
 
 /// Page (obj 4) with `/Resources` `res`; objects 1–3 are catalog/pages/(unused).
-fn one_page_pdf(res: &str, extra: &[&str]) -> Vec<u8> {
+pub(super) fn one_page_pdf(res: &str, extra: &[&str]) -> Vec<u8> {
     let page = format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources {res} /Contents 3 0 R >>"
     );
@@ -59,7 +59,7 @@ fn one_page_pdf(res: &str, extra: &[&str]) -> Vec<u8> {
     build_pdf(&refs)
 }
 
-fn dict_at(doc: &PdfDocument, id: u32) -> PdfDict {
+pub(super) fn dict_at(doc: &PdfDocument, id: u32) -> PdfDict {
     doc.get_object(id)
         .ok()
         .and_then(|o| o.as_dict().cloned())
@@ -113,7 +113,7 @@ fn assert_embedded(doc: &PdfDocument, font: &PdfDict) {
     }
 }
 
-fn font_violations(doc: &PdfDocument) -> Vec<String> {
+pub(super) fn font_violations(doc: &PdfDocument) -> Vec<String> {
     validate_pdfa_1b(doc)
         .unwrap()
         .into_iter()
@@ -122,7 +122,7 @@ fn font_violations(doc: &PdfDocument) -> Vec<String> {
         .collect()
 }
 
-fn convert(bytes: Vec<u8>) -> crate::error::Result<Vec<u8>> {
+pub(super) fn convert(bytes: Vec<u8>) -> crate::error::Result<Vec<u8>> {
     let mut editor = PdfEditor::open(bytes)?;
     convert_to_pdfa_1b(&mut editor)?;
     editor.save_new()
