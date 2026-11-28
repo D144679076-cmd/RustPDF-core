@@ -226,3 +226,12 @@ required-features = ["writer"]
 [[example]]
 name = "generate_pdf2_fixtures"
 required-features = ["writer"]
+
+# Dev builds: keep file/line info for panics and backtraces, but drop full
+# debuginfo. Each of the ~30 integration-test binaries links the whole crate,
+# so full debuginfo made target/debug grow by gigabytes per rebuild.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
