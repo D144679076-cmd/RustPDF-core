@@ -2,6 +2,7 @@
 //!
 //! Gated on the `writer` Cargo feature.
 
+pub mod annot_ops;
 pub mod annotation;
 pub mod content_draw;
 pub mod document_editor;
@@ -22,6 +23,9 @@ pub mod text_shape;
 pub mod text_style;
 pub mod watermark;
 
+pub use annot_ops::{
+    add_markup, list_markup, remove_markup, update_markup, AnnotInfo, MarkKind, MarkPatch, MarkSpec,
+};
 pub use annotation::{
     add_annotation, delete_annotation, flatten_all_annotations, flatten_annotations,
     AnnotationBuilder, AnnotationType,

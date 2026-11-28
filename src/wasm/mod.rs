@@ -12,6 +12,8 @@
 pub mod document;
 // Editor and writer bindings require the full wasm feature (writer + forms + crypto).
 #[cfg(feature = "wasm-core")]
+pub mod annotations;
+#[cfg(feature = "wasm-core")]
 pub mod editor;
 #[cfg(all(feature = "wasm-core", feature = "js-actions"))]
 pub mod js_forms;

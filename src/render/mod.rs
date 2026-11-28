@@ -19,6 +19,7 @@
 //! let tile_buf = render_tile(&doc, &page, 2.0, tile)?;
 //! ```
 
+pub(crate) mod annots;
 pub mod canvas;
 pub mod color;
 pub mod glyph_cache;

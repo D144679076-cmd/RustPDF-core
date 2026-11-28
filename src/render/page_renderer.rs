@@ -1906,14 +1906,14 @@ pub fn render_tile(
     };
     let canvas = PixmapBuffer::new_tile(tile_w_px, tile_h_px, origin)?;
 
-    let resources_raw = Arc::new(page.resources.raw.clone());
+    let (content, resources_raw) = super::annots::page_content(doc, page)?;
     let mut renderer = PageRenderer::new(canvas, scale, doc, Arc::clone(&resources_raw));
 
     // Set the initial CTM on the interpreter before execution.
     let mut interp = ContentInterpreter::new();
     interp.gfx.current.ctm = initial_ctm;
 
-    let content = page.decode_contents(doc)?;
+    // (content prepared above together with the annotation appearances)
     let iter = ContentStreamIter::new(&content);
     interp.interpret_iter(iter, &mut renderer, Some(doc), Some(&*resources_raw))?;
 
@@ -2084,7 +2084,7 @@ pub fn render_tile_with_resolver(
         e: -(tile.x * scale as f64),
         f: (tile.y + tile.height) * scale as f64,
     };
-    let resources_raw = Arc::new(page.resources.raw.clone());
+    let (content, resources_raw) = super::annots::page_content(doc, page)?;
     let mut renderer = PageRenderer::with_resolver(
         canvas,
         scale,
@@ -2094,7 +2094,7 @@ pub fn render_tile_with_resolver(
     );
     let mut interp = ContentInterpreter::new();
     interp.gfx.current.ctm = initial_ctm;
-    let content = page.decode_contents(doc)?;
+    // (content prepared above together with the annotation appearances)
     let iter = ContentStreamIter::new(&content);
     interp.interpret_iter(iter, &mut renderer, Some(doc), Some(&*resources_raw))?;
     Ok(renderer.canvas)
@@ -2157,7 +2157,7 @@ pub fn render_tile_with_cache(
         e: -(tile.x * scale as f64),
         f: (tile.y + tile.height) * scale as f64,
     };
-    let resources_raw = Arc::new(page.resources.raw.clone());
+    let (content, resources_raw) = super::annots::page_content(doc, page)?;
     let mut renderer = PageRenderer::new_with_external_cache(
         canvas,
         scale,
@@ -2167,7 +2167,7 @@ pub fn render_tile_with_cache(
     );
     let mut interp = ContentInterpreter::new();
     interp.gfx.current.ctm = initial_ctm;
-    let content = page.decode_contents(doc)?;
+    // (content prepared above together with the annotation appearances)
     let iter = ContentStreamIter::new(&content);
     interp.interpret_iter(iter, &mut renderer, Some(doc), Some(&*resources_raw))?;
     Ok((renderer.canvas, renderer.glyph_cache))
@@ -2224,12 +2224,12 @@ pub fn render_tile_with_render_cache(
         e: -(tile.x * scale as f64),
         f: (tile.y + tile.height) * scale as f64,
     };
-    let resources_raw = Arc::new(page.resources.raw.clone());
+    let (content, resources_raw) = super::annots::page_content(doc, page)?;
     let mut renderer =
         PageRenderer::new_with_render_cache(canvas, scale, doc, Arc::clone(&resources_raw), cache);
     let mut interp = ContentInterpreter::new();
     interp.gfx.current.ctm = initial_ctm;
-    let content = page.decode_contents(doc)?;
+    // (content prepared above together with the annotation appearances)
     let iter = ContentStreamIter::new(&content);
     interp.interpret_iter(iter, &mut renderer, Some(doc), Some(&*resources_raw))?;
     let returned_cache = RenderCache {
