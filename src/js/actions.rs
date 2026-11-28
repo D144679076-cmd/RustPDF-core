@@ -8,6 +8,7 @@
 use crate::error::{PdfError, Result};
 use crate::parser::objects::{PdfDocument, PdfObject};
 
+use super::context::JsContext;
 use super::engine::{JsActionResult, JsEngine, JsEvent};
 
 // ---------------------------------------------------------------------------
@@ -24,6 +25,19 @@ pub fn dispatch_doc_event(
     engine: &JsEngine,
     event: JsEvent,
 ) -> Result<JsActionResult> {
+    let ctx = engine.context_for(doc)?;
+    dispatch_with_context(doc, engine, event, &ctx)
+}
+
+/// Like [`dispatch_doc_event`] but against a caller-supplied
+/// [`JsContext`] (field values), which lets a caller run several actions
+/// in sequence while feeding earlier results into later scripts.
+pub fn dispatch_with_context(
+    doc: &PdfDocument,
+    engine: &JsEngine,
+    event: JsEvent,
+    ctx: &JsContext,
+) -> Result<JsActionResult> {
     let scripts = find_action_scripts(doc, &event)?;
     let mut combined = JsActionResult {
         rc: true,
@@ -31,7 +45,7 @@ pub fn dispatch_doc_event(
     };
 
     for script in scripts {
-        let result = engine.run_action(&script, &event)?;
+        let result = engine.run_action_in(&script, &event, ctx)?;
         combined.alerts.extend(result.alerts);
         combined.modified_fields.extend(result.modified_fields);
         if let Some(v) = result.value {
@@ -63,6 +77,25 @@ fn find_action_scripts(doc: &PdfDocument, event: &JsEvent) -> Result<Vec<String>
         JsEvent::FieldFormat { field_name, .. } => find_field_aa_scripts(doc, field_name, "F"),
         JsEvent::FieldCalculate { field_name } => find_field_aa_scripts(doc, field_name, "C"),
         JsEvent::ButtonMouseUp { field_name } => find_field_aa_scripts(doc, field_name, "U"),
+    }
+}
+
+/// JavaScript strings of the `/AA` entry `aa_key` inside an already
+/// resolved additional-actions dictionary (empty when absent).
+pub(super) fn aa_scripts(
+    doc: &PdfDocument,
+    aa: &crate::parser::objects::PdfDict,
+    aa_key: &str,
+) -> Vec<String> {
+    let Some(action_ref) = aa.get(aa_key) else {
+        return vec![];
+    };
+    let Ok(action) = doc.resolve(action_ref) else {
+        return vec![];
+    };
+    match action.as_dict() {
+        Some(d) => extract_js_from_action_dict(doc, d).unwrap_or_default(),
+        None => vec![],
     }
 }
 
@@ -135,7 +168,7 @@ fn find_field_aa_scripts(doc: &PdfDocument, field_name: &str, aa_key: &str) -> R
 ///
 /// Per ISO 32000-1 §12.6.4.16: `/S /JavaScript` with `/JS` as a text string
 /// or stream.  Also handles `/Next` chained actions.
-fn extract_js_from_action_dict(
+pub(super) fn extract_js_from_action_dict(
     doc: &PdfDocument,
     action_dict: &crate::parser::objects::PdfDict,
 ) -> Result<Vec<String>> {
@@ -269,7 +302,7 @@ fn search_fields(
 /// Decode a PDF string byte slice to UTF-8.
 ///
 /// Handles UTF-16BE (BOM `0xFE 0xFF`) and PDFDocEncoding (Latin-1 fallback).
-fn pdf_string_to_utf8(bytes: &[u8]) -> String {
+pub(super) fn pdf_string_to_utf8(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let words: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -292,11 +325,7 @@ mod tests {
     #[test]
     fn js_engine_evaluates_simple_script() {
         let engine = JsEngine::new().unwrap();
-        let event = JsEvent::FieldKeystroke {
-            field_name: "Age".to_owned(),
-            value: "25".to_owned(),
-            change: "5".to_owned(),
-        };
+        let event = JsEvent::keystroke("Age", "25", "5");
         let result = engine.run_action("event.rc = true;", &event).unwrap();
         assert!(result.rc);
     }
@@ -304,11 +333,7 @@ mod tests {
     #[test]
     fn js_keystroke_can_reject_value() {
         let engine = JsEngine::new().unwrap();
-        let event = JsEvent::FieldKeystroke {
-            field_name: "Age".to_owned(),
-            value: "abc".to_owned(),
-            change: "c".to_owned(),
-        };
+        let event = JsEvent::keystroke("Age", "abc", "c");
         let script = r#"if (isNaN(event.value)) { event.rc = false; }"#;
         let result = engine.run_action(script, &event).unwrap();
         assert!(!result.rc);

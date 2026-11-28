@@ -58,7 +58,7 @@ pub struct WasmEditor {
     ///
     /// Populated lazily by [`WasmEditor::enable_javascript`].
     #[cfg(feature = "js-actions")]
-    js_engine: Option<crate::js::JsEngine>,
+    pub(crate) js_engine: Option<crate::js::JsEngine>,
     /// Whether the trial watermark has already been applied to the writer pool.
     /// The watermark is appended once; subsequent `save()` calls must NOT re-apply
     /// it (doing so multiplied watermark streams across every page on every save,
@@ -1241,8 +1241,14 @@ impl WasmEditor {
     /// Run a PDF JavaScript action script for a named field event.
     ///
     /// `event_type` must be one of: `"keystroke"`, `"validate"`, `"format"`,
-    /// `"calculate"`, `"mouseup"`.  Returns a JSON object:
-    /// `{"rc": bool, "value": string|null, "alerts": string[]}`.
+    /// `"calculate"`, `"mouseup"` (plus `"keystroke_commit"`: the
+    /// `willCommit` pass of a keystroke).  Returns a JSON object:
+    /// `{"rc": bool, "value": string|null, "alerts": string[],
+    /// "modified": [{"name","value"}]}`.  `value` is `event.value` after the
+    /// script, `null` when unchanged; `modified` lists other fields the
+    /// script assigned (already applied to the document).  For the full
+    /// commit pipeline with formatted display strings use
+    /// [`WasmEditor::commit_field_value`].
     ///
     /// Returns `JsError` when JavaScript is not enabled (call
     /// [`enable_javascript`](WasmEditor::enable_javascript) first) or the
@@ -1260,11 +1266,8 @@ impl WasmEditor {
         })?;
 
         let event = match event_type {
-            "keystroke" => crate::js::JsEvent::FieldKeystroke {
-                field_name: field_name.to_owned(),
-                value: value.to_owned(),
-                change: change.to_owned(),
-            },
+            "keystroke" => crate::js::JsEvent::keystroke(field_name, value, change),
+            "keystroke_commit" => crate::js::JsEvent::keystroke_commit(field_name, value),
             "validate" => crate::js::JsEvent::FieldValidate {
                 field_name: field_name.to_owned(),
                 value: value.to_owned(),
@@ -1300,11 +1303,23 @@ impl WasmEditor {
             None => "null".to_string(),
         };
         let alerts_json: Vec<String> = result.alerts.iter().map(|a| super::json_str(a)).collect();
+        let modified_json: Vec<String> = result
+            .modified_fields
+            .iter()
+            .map(|(n, v)| {
+                format!(
+                    r#"{{"name":{},"value":{}}}"#,
+                    super::json_str(n),
+                    super::json_str(v)
+                )
+            })
+            .collect();
         Ok(format!(
-            r#"{{"rc":{},"value":{},"alerts":[{}]}}"#,
+            r#"{{"rc":{},"value":{},"alerts":[{}],"modified":[{}]}}"#,
             result.rc,
             value_json,
             alerts_json.join(","),
+            modified_json.join(","),
         ))
     }
 

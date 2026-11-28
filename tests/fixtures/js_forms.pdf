@@ -1,0 +1,117 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(lib) 12 0 R] >> >> /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] /CO [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /V () /Rect [10 260 190 282] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /K 13 0 R /F 14 0 R >> >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (price) /V () /Rect [10 230 190 252] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /K 15 0 R /F 16 0 R >> >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /V () /Rect [10 200 190 222] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /C 17 0 R /F 18 0 R >> >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (grand) /V () /Rect [10 170 190 192] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /C 19 0 R /F 20 0 R >> >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /V () /Rect [10 140 190 162] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /K 21 0 R /F 22 0 R >> >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (pct) /V () /Rect [10 110 190 132] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /K 23 0 R /F 24 0 R >> >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (phone) /V () /Rect [10 80 190 102] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /K 25 0 R /F 26 0 R >> >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (score) /V () /Rect [10 50 190 72] /F 4 /DA (/Helv 0 Tf 0 g) /P 3 0 R /AA << /V 27 0 R >> >>
+endobj
+12 0 obj
+<< /S /JavaScript /JS (function addTax\(v\) { return Math.round\(v * 1.1 * 100\) / 100; }) >>
+endobj
+13 0 obj
+<< /S /JavaScript /JS (AFNumber_Keystroke\(0, 1, 0, 0, "", true\);) >>
+endobj
+14 0 obj
+<< /S /JavaScript /JS (AFNumber_Format\(0, 1, 0, 0, "", true\);) >>
+endobj
+15 0 obj
+<< /S /JavaScript /JS (AFNumber_Keystroke\(2, 0, 0, 0, "$", true\);) >>
+endobj
+16 0 obj
+<< /S /JavaScript /JS (AFNumber_Format\(2, 0, 0, 0, "$", true\);) >>
+endobj
+17 0 obj
+<< /S /JavaScript /JS (AFSimple_Calculate\("PRD", new Array\("qty", "price"\)\);) >>
+endobj
+18 0 obj
+<< /S /JavaScript /JS (AFNumber_Format\(2, 0, 0, 0, "$", true\);) >>
+endobj
+19 0 obj
+<< /S /JavaScript /JS (event.value = addTax\(getField\("total"\).value\);) >>
+endobj
+20 0 obj
+<< /S /JavaScript /JS (AFNumber_Format\(2, 0, 2, 0, "$", true\);) >>
+endobj
+21 0 obj
+<< /S /JavaScript /JS (AFDate_KeystrokeEx\("dd/mm/yyyy"\);) >>
+endobj
+22 0 obj
+<< /S /JavaScript /JS (AFDate_FormatEx\("dd/mm/yyyy"\);) >>
+endobj
+23 0 obj
+<< /S /JavaScript /JS (AFPercent_Keystroke\(1, 0\);) >>
+endobj
+24 0 obj
+<< /S /JavaScript /JS (AFPercent_Format\(1, 0, false\);) >>
+endobj
+25 0 obj
+<< /S /JavaScript /JS (AFSpecial_Keystroke\(2\);) >>
+endobj
+26 0 obj
+<< /S /JavaScript /JS (AFSpecial_Format\(2\);) >>
+endobj
+27 0 obj
+<< /S /JavaScript /JS (AFRange_Validate\(true, 0, true, 100\);) >>
+endobj
+xref
+0 28
+0000000000 65535 f 
+0000000009 00000 n 
+0000000226 00000 n 
+0000000283 00000 n 
+0000000414 00000 n 
+0000000576 00000 n 
+0000000740 00000 n 
+0000000904 00000 n 
+0000001068 00000 n 
+0000001231 00000 n 
+0000001393 00000 n 
+0000001557 00000 n 
+0000001710 00000 n 
+0000001820 00000 n 
+0000001907 00000 n 
+0000001991 00000 n 
+0000002079 00000 n 
+0000002164 00000 n 
+0000002265 00000 n 
+0000002350 00000 n 
+0000002444 00000 n 
+0000002529 00000 n 
+0000002608 00000 n 
+0000002684 00000 n 
+0000002756 00000 n 
+0000002832 00000 n 
+0000002901 00000 n 
+0000002967 00000 n 
+trailer
+<< /Size 28 /Root 1 0 R >>
+startxref
+3050
+%%EOF

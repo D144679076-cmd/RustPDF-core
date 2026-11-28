@@ -2,7 +2,24 @@
 //! bootstrap; they must round-trip exactly and never break out of the literal.
 #![cfg(feature = "js-actions")]
 
-use rectopdf::js::{JsEngine, JsEvent};
+use rectopdf::js::{JsContext, JsEngine, JsEvent, JsField};
+
+fn out_ctx() -> JsContext {
+    let f = |n: &str| JsField {
+        id: 0,
+        full_name: n.into(),
+        partial_name: n.into(),
+        kind: "text".into(),
+        value: String::new(),
+        readonly: false,
+        required: false,
+        numeric: false,
+    };
+    JsContext {
+        fields: vec![f("F"), f("Out")],
+        ..Default::default()
+    }
+}
 
 fn nasty_values() -> Vec<String> {
     let mut v = vec![
@@ -36,7 +53,11 @@ fn event_value_round_trips_exactly_for_control_chars() {
             value: val.clone(),
         };
         let r = engine
-            .run_action("doc.getField('Out').setValue(event.value);", &ev)
+            .run_action_in(
+                "doc.getField('Out').setValue(event.value);",
+                &ev,
+                &out_ctx(),
+            )
             .unwrap();
         assert_eq!(
             r.modified_fields,
@@ -45,9 +66,9 @@ fn event_value_round_trips_exactly_for_control_chars() {
         );
         // And event.value write-back.
         let r = engine
-            .run_action("event.value = event.value;", &ev)
+            .run_action("event.value = event.value + '!';", &ev)
             .unwrap();
-        assert_eq!(r.value.as_deref(), Some(val.as_str()), "{val:?}");
+        assert_eq!(r.value, Some(format!("{val}!")), "{val:?}");
     }
 }
 
@@ -56,19 +77,11 @@ fn field_name_and_change_round_trip() {
     let engine = JsEngine::new().unwrap();
     let name = "a\nb\"c\\".to_string();
     let change = "x\u{2028}y\n".to_string();
-    let ev = JsEvent::FieldKeystroke {
-        field_name: name.clone(),
-        value: "v\n".into(),
-        change: change.clone(),
-    };
+    let ev = JsEvent::keystroke(&name, "v\n", &change);
     let r = engine
-        .run_action(
-            "doc.getField('N').setValue(event.target_name); doc.getField('C').setValue(event.change);",
-            &ev,
-        )
+        .run_action("event.value = event.target_name + '|' + event.change;", &ev)
         .unwrap();
-    assert!(r.modified_fields.contains(&("N".to_string(), name)));
-    assert!(r.modified_fields.contains(&("C".to_string(), change)));
+    assert_eq!(r.value, Some(format!("{name}|{change}")));
 }
 
 #[test]
@@ -80,11 +93,7 @@ fn crafted_values_cannot_inject_code() {
                 field_name: val.clone(),
                 value: val.clone(),
             },
-            JsEvent::FieldKeystroke {
-                field_name: val.clone(),
-                value: val.clone(),
-                change: val.clone(),
-            },
+            JsEvent::keystroke(&val, &val, &val),
             JsEvent::FieldCalculate {
                 field_name: val.clone(),
             },

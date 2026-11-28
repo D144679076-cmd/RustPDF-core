@@ -18,13 +18,30 @@ use super::reader::FormField;
 /// `field` must be a [`FieldType::Text`] leaf from [`super::read_form_fields`].
 /// The new appearance is a single-line content stream using `/Helv` (Helvetica).
 pub fn set_text_field(editor: &mut PdfEditor, field: &FormField, value: &str) -> Result<()> {
+    set_text_field_display(editor, field, value, value)
+}
+
+/// Like [`set_text_field`], but the appearance stream shows `display` while
+/// `/V` keeps the raw `value` (a Format script such as `AFNumber_Format`
+/// shows `$1,234.50` for the value `1234.5`).
+///
+/// # Parameters
+/// - `field`: a [`FieldType::Text`] leaf from [`super::read_form_fields`].
+/// - `value`: stored in `/V`.
+/// - `display`: drawn in the appearance stream.
+pub fn set_text_field_display(
+    editor: &mut PdfEditor,
+    field: &FormField,
+    value: &str,
+    display: &str,
+) -> Result<()> {
     #[cfg(feature = "crypto")]
     crate::license::require(crate::license::Tier::Pro, "set_text_field")?;
     let mut field_dict = get_field_dict(editor, field.id)?;
 
     field_dict.insert("V".to_owned(), PdfObject::String(value.as_bytes().to_vec()));
 
-    let ap_bytes = appearance::text_field_appearance(value, field.rect, field.max_len);
+    let ap_bytes = appearance::text_field_appearance(display, field.rect, field.max_len);
     let ap_id = add_form_xobject(editor, &ap_bytes, field.rect)?;
 
     set_normal_appearance(&mut field_dict, PdfObject::Reference(ap_id, 0));
