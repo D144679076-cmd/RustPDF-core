@@ -271,14 +271,17 @@ cargo test --all-features
 
 ---
 
-## Commercial Use
+## License
 
-This project is licensed under the **Elastic License 2.0**. You may use, modify, and distribute it freely. You may **not** offer it as a managed service or build a competing commercial product on top of it without a separate commercial license.
+Recto is licensed under the **Elastic License 2.0** (ELv2). You may use, copy, modify and distribute it, including inside commercial products. You may not:
 
-For commercial licensing inquiries, visit [pdf-engine](https://github.com/D144679076-cmd/pdf-engine).
+1. offer it to others as a hosted or managed service that gives them a substantial set of its features;
+2. move, change, disable or circumvent the license-key checks (for example, patch out the watermark or the tier checks);
+3. remove or hide the licensing and copyright notices.
 
----
+The `LICENSE` file is the binding text. Pro and Enterprise features need a license key: see [pricing](https://recto.lynx-lab.org/pricing) and the [licensing guide](https://recto.lynx-lab.org/docs/guide/licensing).
 
-## Related
+## Links
 
-- [pdf-engine](https://github.com/D144679076-cmd/pdf-engine) — Full commercial PDF editor built on this core (closed source)
+- Product site and docs: <https://recto.lynx-lab.org>
+- Browser packages: [`@rectopdf/editor`](https://www.npmjs.com/package/@rectopdf/editor), [`@rectopdf/sdk`](https://www.npmjs.com/package/@rectopdf/sdk), [`@rectopdf/viewer`](https://www.npmjs.com/package/@rectopdf/viewer)
