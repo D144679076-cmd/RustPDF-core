@@ -3,7 +3,9 @@
 All notable changes to `rectopdf` (Recto) are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.3.0] — 2026-11-28
+
+First release published on crates.io. It contains the work since the 2026-11-24 publish-readiness snapshot (this section) and everything in that snapshot (next section), which was never published on its own.
 
 ### Performance
 - Page rendering: clip masks are cached per clip stack, shading and tiling pattern fills and soft-masked fills only process the path's bounding box (they used to rasterise, mask and composite the whole canvas for every fill), and font info (ToUnicode CMap, `/W` widths) is resolved once per font per render instead of once per text operator. `tieng-viet.pdf` page 1: 1.9 s to 0.2 s at scale 1; whole 17-page document 4.2 s to under 2 s native.
@@ -60,9 +62,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 - **Text search is now available on the Free tier.** `search_document`, `search_page`, `search_document_regex`, `search_page_regex` (and the WASM `search_text` / `search_text_regex`, FFI and server equivalents) no longer require a Pro license. All other Pro/Enterprise gates are unchanged. Covered by `tests/search_free_tier.rs`, which runs without `cfg(test)` and without an activated license.
 
-## [0.3.0] — 2026-11-24
+## 0.3.0 publish-readiness snapshot — 2026-11-24 (not published separately)
 
-First crates.io-ready release (`.doc/publish-readiness-2026-11-24.md`). All entries below this heading (pre-existing feature work since 0.2.0) ship in 0.3.0.
+Publish-readiness work (`.doc/publish-readiness-2026-11-24.md`). These entries, and the pre-existing feature work since 0.2.0 below, ship in 0.3.0.
 
 ### Release / packaging
 - **Self-contained crate**: the bundled fonts previously `include_bytes!`'d from `../commercial-fonts` (outside the crate root, so a packaged crate could not build) now live in `assets/fonts/` with their license texts — Liberation Sans/Serif/Mono **2.1.5** (SIL OFL 1.1; replaces the 1.07.4 files, which were under the older GPLv2+font-exception "Liberation Fonts License"), DejaVu Sans 2.37 (Bitstream Vera license) and Noto Naskh Arabic (OFL 1.1, unit tests only). Metric-compatible; snapshot tests unchanged
