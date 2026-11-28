@@ -13,6 +13,7 @@ mod pdfa_font_metrics;
 mod pdfa_fonts;
 #[cfg(all(test, feature = "writer"))]
 mod pdfa_fonts_tests;
+mod pdfa_validate;
 pub mod ua;
 pub mod xmp;
 
