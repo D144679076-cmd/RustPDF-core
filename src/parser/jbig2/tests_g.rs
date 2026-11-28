@@ -13,7 +13,7 @@ use super::tests_phase_g::*;
 use super::*;
 
 /// Look up a fixture by name.
-fn fixture(name: &str) -> &'static (&'static str, &'static [u8], &'static [u8], u32, u32) {
+fn fixture(name: &str) -> &'static Fixture {
     FIXTURES
         .iter()
         .find(|f| f.0 == name)
@@ -104,7 +104,7 @@ fn symbol_dictionary_huffman_truncated_is_error() {
     // Cut inside the Huffman-coded height-class data: the segment length
     // field still claims the full size, so the reader runs off the end.
     let mut bad = stream[..start + 12].to_vec();
-    bad.extend(std::iter::repeat(0xff).take(end - start - 12));
+    bad.extend(std::iter::repeat_n(0xff, end - start - 12));
     assert!(decode(&bad, None).is_err());
 }
 
@@ -184,12 +184,19 @@ fn page_composition_invalid_operator_is_error() {
 fn page_composition_without_override_uses_page_default() {
     let (_, stream, expect, w, h) = fixture("page_op_and");
     let segs = read_segments(stream, 0, stream.len(), false).expect("parse");
-    let info = segs.iter().find(|s| s.header.kind == 48).expect("page info");
+    let info = segs
+        .iter()
+        .find(|s| s.header.kind == 48)
+        .expect("page info");
     let mut plain = stream.to_vec();
     plain[info.start + 16] &= !0x40; // clear the override flag
     let (gw, gh, buf) = decode(&plain, None).expect("decodes");
     assert_eq!((gw, gh), (*w, *h));
-    assert_ne!(buf.as_slice(), *expect, "AND must not apply without override");
+    assert_ne!(
+        buf.as_slice(),
+        *expect,
+        "AND must not apply without override"
+    );
 }
 
 /// An intermediate region is stored, not drawn: without a consumer the

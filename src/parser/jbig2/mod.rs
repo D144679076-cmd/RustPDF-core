@@ -20,6 +20,8 @@ pub mod huffman;
 pub mod segments;
 pub mod symbol;
 pub mod tables;
+pub mod text;
+pub mod visitor;
 
 // Tests live in a sibling file to respect the 800-line module cap (R4);
 // fixture constants generated + node-validated by `tests/gen_jbig2_fixtures.py`.

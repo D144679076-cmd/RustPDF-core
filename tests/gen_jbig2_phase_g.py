@@ -787,14 +787,16 @@ def emit():
            "//! Each stream was built by the in-repo encoders and cross-checked against",
            "//! MuPDF (jbig2dec) and, where pdf.js implements the feature, pdf.js",
            "//! v3.11.174. `*_EXPECT` is the reference page buffer (packed 1 bpp,",
-           "//! 1 = black, stride `(w + 7) / 8`).", ""]
+           "//! 1 = black, stride `(w + 7) / 8`).", "",
+           "#![cfg_attr(rustfmt, rustfmt::skip)]", ""]
     for (name, stream, w, h, exp, srcs) in FIXTURES:
         up = name.upper()
         out.append(f"// {name}: {w}x{h}, reference: {' + '.join(srcs)}")
         out.append(rs_arr(up, stream))
         out.append(rs_arr(up + "_EXPECT", exp))
     out.append("/// `(name, stream, expected, width, height)` for every Phase G fixture.")
-    out.append("pub(crate) static FIXTURES: &[(&str, &[u8], &[u8], u32, u32)] = &[")
+    out.append("pub(crate) type Fixture = (&'static str, &'static [u8], &'static [u8], u32, u32);")
+    out.append("pub(crate) static FIXTURES: &[Fixture] = &[")
     for (name, stream, w, h, exp, srcs) in FIXTURES:
         up = name.upper()
         out.append(f'    ("{name}", &{up}, &{up}_EXPECT, {w}, {h}),')

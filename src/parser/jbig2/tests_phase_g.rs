@@ -5,6 +5,8 @@
 //! v3.11.174. `*_EXPECT` is the reference page buffer (packed 1 bpp,
 //! 1 = black, stride `(w + 7) / 8`).
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // sd_huffman_mmr_text_arith: 40x20, reference: MuPDF + pdf.js
 const SD_HUFFMAN_MMR_TEXT_ARITH: [u8; 171] = [
     0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x28, 0x00,
@@ -366,7 +368,8 @@ const INTERMEDIATE_HALFTONE_REFINED_EXPECT: [u8; 32] = [
 ];
 
 /// `(name, stream, expected, width, height)` for every Phase G fixture.
-pub(crate) static FIXTURES: &[(&str, &[u8], &[u8], u32, u32)] = &[
+pub(crate) type Fixture = (&'static str, &'static [u8], &'static [u8], u32, u32);
+pub(crate) static FIXTURES: &[Fixture] = &[
     ("sd_huffman_mmr_text_arith", &SD_HUFFMAN_MMR_TEXT_ARITH, &SD_HUFFMAN_MMR_TEXT_ARITH_EXPECT, 40, 20),
     ("sd_huffman_raw_text_huffman", &SD_HUFFMAN_RAW_TEXT_HUFFMAN, &SD_HUFFMAN_RAW_TEXT_HUFFMAN_EXPECT, 40, 20),
     ("sd_arith_refagg", &SD_ARITH_REFAGG, &SD_ARITH_REFAGG_EXPECT, 40, 20),
