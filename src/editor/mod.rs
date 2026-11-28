@@ -2,6 +2,7 @@
 //!
 //! Gated on the `writer` Cargo feature.
 
+mod annot_appearance;
 pub mod annot_ops;
 pub mod annotation;
 pub mod content_draw;
