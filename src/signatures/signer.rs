@@ -546,6 +546,18 @@ fn build_signature_field(
     );
     sig_field.insert("P".to_owned(), PdfObject::Reference(page_id, 0));
     sig_field.insert("Flags".to_owned(), PdfObject::Integer(4)); // Print
+
+    // A visible rectangle gets a "Digitally signed" box so the signature can be seen.
+    if let Some(ap) = super::appearance::signature_appearance(
+        options.rect,
+        options.reason.as_deref(),
+        options.location.as_deref(),
+    ) {
+        let ap_id = editor.add_object(PdfObject::Stream(Box::new(ap)));
+        let mut ap_dict = PdfDict::new();
+        ap_dict.insert("N".to_owned(), PdfObject::Reference(ap_id, 0));
+        sig_field.insert("AP".to_owned(), PdfObject::Dictionary(ap_dict));
+    }
     let sig_field_id = editor.add_object(PdfObject::Dictionary(sig_field));
 
     // Add to page /Annots.

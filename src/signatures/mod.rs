@@ -21,6 +21,7 @@
 //! ISO 32000-2 §12.8.4) — pooled certs/OCSP/CRLs + per-signature `/VRI` —
 //! read-only, lazily resolved.
 
+mod appearance;
 pub mod chain;
 pub(crate) mod cms;
 pub(crate) mod cms_parse;
